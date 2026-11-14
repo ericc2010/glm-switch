@@ -125,6 +125,15 @@ is down loses at most what the old run did after the last reading. Delete the fi
 the throughput dial (or *reset* on `/classic`) forgets the recorded peak alone, so the next 5-second window sets a new
 one; the counts are kept.
 
+**API spend avoided.** The strip under the overview line prices those all-time tokens at a cloud API's list price:
+new prompt tokens as input, prompt tokens the engine served from its cache as cache reads (about 90% of them, since
+agents resend the same context every turn), generated tokens as output. It backfills itself, since it is computed from the saved totals,
+and climbs live while the engine works. It also shows the rate over the last 10 minutes in dollars per hour, the
+prompt and generated sides, and the figure since the model last started. **Compare** picks the cloud model (Claude
+Sonnet 5.5 by default; Opus 5.5, Haiku 5.5, GPT-5.5, GPT-5 mini and GLM-5.3-Flash on Z.ai are listed too), remembered
+in each browser. The prices are `API_RATES` in `config.env` (see the example), so they can be updated without a code
+change. Cached tokens are counted since 29 Oct 2026; before that they are estimated from the current share.
+
 **For other tools:** `GET /api/status` returns everything as JSON. `state` is one of `up`, `starting`, `switching`,
 `down` or `failed`; `totals` holds the all-time counts.
 

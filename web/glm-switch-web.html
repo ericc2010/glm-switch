@@ -8,10 +8,10 @@
 <link rel="icon" href="/static/brand/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/styles/fonts.css">
 <link rel="stylesheet" href="/static/styles/tokens.css">
-<link rel="stylesheet" href="/static/dashboard.css">
+<link rel="stylesheet" href="/static/dashboard.css?v=savings2">
 <script>try { var t = localStorage.getItem("dyno-theme"); if (t) document.documentElement.setAttribute("data-theme", t); } catch (e) {}</script>
 <script defer src="/static/components/gauges.js"></script>
-<script defer src="/static/dashboard.js"></script>
+<script defer src="/static/dashboard.js?v=savings2"></script>
 </head>
 <body>
 <header class="app-header">
@@ -31,6 +31,17 @@
 
 <main id="dashboard" class="dashboard">
   <div class="source-strip" id="source-strip"><span><span class="source-kicker">Cluster overview</span><span id="hero"></span></span><span class="source-right" id="source-right"></span></div>
+  <div class="strip tone-info saved-strip" id="saved-strip" hidden>
+    <div class="saved-main"><span class="saved-label">API spend avoided</span><strong class="saved-value" id="saved-value">—</strong></div>
+    <span class="saved-sep" aria-hidden="true"></span>
+    <dl class="saved-kv"><dt id="saved-rate-label">Last 10 min</dt><dd class="tone-success" id="saved-rate">—</dd></dl>
+    <span class="saved-sep" aria-hidden="true"></span>
+    <dl class="saved-kv"><dt>Prompt side</dt><dd id="saved-in">—</dd></dl>
+    <dl class="saved-kv"><dt>Generated side</dt><dd id="saved-out">—</dd></dl>
+    <span class="saved-sep" aria-hidden="true"></span>
+    <dl class="saved-kv"><dt>Since model start</dt><dd id="saved-start">—</dd></dl>
+    <div class="saved-right"><span id="saved-ref"></span><button class="help-button" id="saved-compare" type="button" title="Pick the cloud model to compare against">COMPARE</button></div>
+  </div>
 
   <div class="strip tone-warning switch-strip" id="switch-strip" hidden>
     <div class="clock" id="clock">0:00</div>

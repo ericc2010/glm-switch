@@ -250,6 +250,59 @@
     $('totals-since').textContent = T.since ? 'all time since ' + new Date(T.since * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ' · since start resets at each model restart' : '';
   }
 
+  /* the savings strip: the all-time tokens priced at a cloud API's list price; the figure glides between readings */
+  let rateId = null;
+  try { rateId = localStorage.getItem('dyno-rate'); } catch (e) {}
+  const usd = (v, d = 2) => valid(v) ? '$' + v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : '—';
+  // k: the prompt tokens the engine served from its cache, priced as cache reads the way a cloud API bills them
+  const price = (r, p, c, k = 0) => ((p - k) * r.in + k * (r.cached ?? r.in) + c * r.out) / 1e6;
+  function currentRate(s) {
+    const R = s.rates || {}, list = R.list || [];
+    return list.find(r => r.id === rateId) || list.find(r => r.id === R.default) || list[0] || null;
+  }
+  function allTokens(s) {  // the live all-time counts when the model answers, the saved totals when it does not
+    const L = s.live, T = s.totals || {};
+    return L && valid(L.all_prompt_tokens) ? [L.all_prompt_tokens, L.all_completion_tokens, L.all_cached_tokens || 0]
+      : [T.prompt_tokens, T.completion_tokens, T.cached_tokens || 0];
+  }
+  function renderSavings(s) {
+    const r = currentRate(s), [p, c, k] = allTokens(s);
+    $('saved-strip').hidden = !r || !valid(p) || !valid(c);
+    if ($('saved-strip').hidden) return;
+    const L = s.live, R = L && L.token_rates;
+    glideTo('saved', price(r, p, c, k), v => { $('saved-value').textContent = usd(v); });
+    $('saved-in').textContent = usd(price(r, p, 0, k));
+    $('saved-out').textContent = usd(price(r, 0, c));
+    $('saved-start').textContent = L && valid(L.prompt_tokens) ? usd(price(r, L.prompt_tokens, L.tokens_generated || 0, L.cached_tokens || 0)) : '—';
+    $('saved-rate-label').textContent = R && R.window_s < 590 ? `Last ${Math.max(1, Math.round(R.window_s / 60))} min` : 'Last 10 min';
+    $('saved-rate').textContent = R ? '+' + usd(price(r, R.prompt_per_s, R.completion_per_s, R.cached_per_s || 0) * 3600) + ' per hour' : '—';
+    $('saved-ref').textContent = `vs ${r.name} list price · $${r.in} in / $${r.cached ?? r.in} cached / $${r.out} out per 1M`;
+    if (detailDialog.open && $('rate-chips')) fillSavings();
+  }
+  function fillSavings() {
+    const r = currentRate(S), [p, c, k] = allTokens(S), L = S.live, R = L && L.token_rates, T = S.totals || {};
+    const since = T.since ? new Date(T.since * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : 'the first reading';
+    $('dialog-title').textContent = usd(price(r, p, c, k));
+    $('dialog-description').innerHTML = `What every request since ${esc(since)} would have cost at <b>${esc(r.name)}</b>’s list price ($${r.in} in, $${r.cached ?? r.in} cached, $${r.out} out per 1M tokens). New prompt tokens are priced as input, prompt tokens the engine served from its cache as cache reads (a cloud API caches the same repeated context), and generated tokens as output.${T.cached_estimated_before ? ' Cached tokens before ' + esc(new Date(T.cached_estimated_before * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })) + ' are estimated from the current share.' : ''}`;
+    $('sv-in').textContent = usd(price(r, p, 0, k)) + (p ? ` · ${Math.round(100 * k / p)}% cached` : '');
+    $('sv-out').textContent = usd(price(r, 0, c));
+    $('sv-rate').textContent = R ? '+' + usd(price(r, R.prompt_per_s, R.completion_per_s, R.cached_per_s || 0) * 3600) + ' per hour' : '—';
+    $('sv-start').textContent = L && valid(L.prompt_tokens) ? usd(price(r, L.prompt_tokens, L.tokens_generated || 0, L.cached_tokens || 0)) : '—';
+    $('rate-chips').querySelectorAll('[data-rate]').forEach(b => {
+      const x = (S.rates.list || []).find(q => q.id === b.dataset.rate);
+      b.setAttribute('aria-pressed', String(x === r));
+      b.querySelector('b').textContent = x ? usd(price(x, p, c, k), 0) : '';
+    });
+  }
+  function showSavings() {
+    if (!S || !currentRate(S)) return;
+    const cell = (id, label) => `<div><dt>${label}</dt><dd id="${id}"></dd></div>`;
+    openDialog({ eyebrow: 'API spend avoided', title: '', body: '<dl class="detail-grid">' + cell('sv-in', 'Prompt side') + cell('sv-out', 'Generated side')
+      + cell('sv-rate', 'Last 10 min') + cell('sv-start', 'Since model start') + '</dl><p class="eyebrow" style="margin-top:18px">Compare against</p><div class="rate-chips" id="rate-chips">'
+      + (S.rates.list || []).map(x => `<button type="button" class="help-button" data-rate="${esc(x.id)}" aria-pressed="false">${esc(x.name.toUpperCase())}<b></b></button>`).join('') + '</div>' });
+    fillSavings();
+  }
+
   function renderLog(s) {
     $('log-section').hidden = !s.log;
     if (s.log) {
@@ -266,7 +319,7 @@
     if (!s.state) { $('hero').textContent = s.error ? 'Status error: ' + s.error : 'Collecting the first reading…'; return; }
     S = s;
     busy = s.switching || s.state === 'starting';
-    renderHeader(s); renderGauges(s); renderNodes(s); renderRequests(s); renderModels(s); renderTotals(s); renderLog(s);
+    renderHeader(s); renderGauges(s); renderNodes(s); renderRequests(s); renderModels(s); renderTotals(s); renderSavings(s); renderLog(s);
   }
 
   async function refresh() {
@@ -423,6 +476,13 @@
   $('reset-peak').addEventListener('click', resetPeak);
   $('requests-tile').addEventListener('click', () => $('request-heading').scrollIntoView({ behavior: 'smooth', block: 'start' }));
   $('interconnect-tile').addEventListener('click', showInterconnect);
+  $('saved-compare').addEventListener('click', showSavings);
+  $('dialog-body').addEventListener('click', e => {  // a model chip in the savings dialog: compare against it, in this browser
+    const b = e.target.closest('[data-rate]'); if (!b || !S) return;
+    rateId = b.dataset.rate;
+    try { localStorage.setItem('dyno-rate', rateId); } catch (err) {}
+    renderSavings(S);
+  });
   $('diagnostics-button').addEventListener('click', diag);
   recoveryButton.addEventListener('click', () => { const opening = recoveryMenu.hidden; recoveryMenu.hidden = !opening; recoveryButton.setAttribute('aria-expanded', String(opening)); if (opening) recoveryMenu.querySelector('button').focus(); });
   recoveryMenu.addEventListener('click', e => { const b = e.target.closest('[data-action]'); if (!b || b.disabled) return; closeRecovery(false); if (b.dataset.action === 'diagnostics') diag(); else if (b.dataset.action === 'drop') dropPeer('all'); else restart(); });

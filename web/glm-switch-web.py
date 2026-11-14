@@ -6,7 +6,7 @@ telemetry in the background, so a page load never waits on ssh: a fast one reads
 second (the meters are means over the last few seconds), a slow one does the rest (ssh, ss, glm-switch) every 5 s.
   GET  /             the page (the Spark Performance Dyno design); /classic is the plain page it replaced
   GET  /static/...   the page's stylesheet, script, fonts and gauge component (web/static)
-  GET  /api/status   state, live numbers, all-time totals, each Spark, downloads, the last switch's log (JSON, for other tools too)
+  GET  /api/status   state, live numbers, all-time totals, the API price list, each Spark, downloads, the last switch's log (JSON, for other tools too)
   GET  /api/history  the last 10 minutes of tokens/s and cable MB/s, one sample a second
   POST /api/switch   {"target": "normal" | "ablit", "force": false}
   POST /api/restart  {"force": false}      restart the model on the weights it serves now
@@ -70,13 +70,45 @@ PREFILL_MB_S = float(CONF.get("CABLE_PREFILL_MB_S", "1000"))  # below this with 
 LOCK = "/tmp/glm-switch.lock"
 # The server's counters start over at every restart; this page keeps their sum across restarts here.
 TOTALS = os.path.join(HOME, ".local", "state", "glm-switch", "totals.json")
-TOTAL_KEYS = {"requests": "requests_total", "prompt_tokens": "prompt_tokens_total", "completion_tokens": "completion_tokens_total"}
-_totals = {"since": None, "requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "last": None, "last_t": None,
+TOTAL_KEYS = {"requests": "requests_total", "prompt_tokens": "prompt_tokens_total", "completion_tokens": "completion_tokens_total",
+              "cached_tokens": "cached_tokens_total"}  # cached: prompt tokens served from the engine's cache
+_totals = {"since": None, "requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0,
+           "cached_estimated_before": None,  # cached tokens were first counted then; before it, estimated (see add_totals)
+           "last": None, "last_t": None,
            "peak_tps": 0.0, "peak_tps_t": None,  # peak: the fastest ~5 s window of reply tokens seen, all streams together
            "peak_since": None}  # when the peak was last reset by hand (None: never)
 _child = {"proc": None}
 _lock = threading.Lock()
 _cache = {}
+# The savings strip: what the same tokens would cost at a cloud API's list price, $ per 1M tokens in / out.
+# Prompt tokens the engine served from its cache are priced as cache reads, as a cloud API would bill them.
+# API_RATES in config.env replaces the list: "id|name|vendor|in|out|cache read" entries separated by ";" (a missing
+# cache-read price means the input price). API_RATE_DEFAULT picks the one the page starts on (each browser remembers
+# its own choice).
+# Anthropic prices checked against platform.claude.com/docs/en/about-claude/pricing on 29 Oct 2026. Haiku 5.5 uses its
+# prices for prompts over 100k tokens, since this cluster's prompts average about 130k.
+RATES_DEFAULT = ("sonnet|Claude Sonnet 5.5|Anthropic|2|10|0.10; opus|Claude Opus 5.5|Anthropic|4|20|0.20; "
+                 "haiku|Claude Haiku 5.5|Anthropic|0.50|2.50|0.05; gpt55|GPT-5.5|OpenAI|5|30|0.50; "
+                 "gpt5mini|GPT-5 mini|OpenAI|0.25|2|0.025; zai|GLM-5.3-Flash (Z.ai)|Z.ai|0.15|0.50|0.03")
+
+
+def _rates(spec):
+    out = []
+    for e in spec.split(";"):
+        f = [x.strip() for x in e.split("|")]
+        if len(f) in (5, 6) and f[0]:
+            try:
+                out.append({"id": f[0], "name": f[1], "vendor": f[2], "in": float(f[3]), "out": float(f[4]),
+                            "cached": float(f[5]) if len(f) == 6 else float(f[3])})
+            except ValueError:
+                pass
+    return out
+
+
+RATES = _rates(CONF.get("API_RATES", RATES_DEFAULT)) or _rates(RATES_DEFAULT)
+RATE_DEFAULT = CONF.get("API_RATE_DEFAULT", RATES[0]["id"])
+RATE_WINDOW_S = 600  # the strip's "per hour" is the token rate over this long
+_cnt = deque(maxlen=RATE_WINDOW_S + 5)  # (time, prompt, completion, cached tokens totals), one per second
 SMOOTH_S = 4  # tokens/s and the cable rate shown are means over about this many seconds of 1 s samples
 PEAK_S = 5  # the all-time peak tokens/s is taken over this long, so a one-second blip cannot set it
 _fast = {"t": None, "h": None, "tps": 0.0, "tps_peak_window": 0.0, "mb_s": None, "prog": None}  # the fast sampler's latest
@@ -228,6 +260,8 @@ def load_totals():
         with open(TOTALS) as f:
             d = json.load(f)
         _totals.update({k: d[k] for k in _totals if k in d})
+        if d.get("last") and "cached_tokens" not in d:
+            _totals["cached_tokens"] = None  # a file from before cached tokens were counted: estimated at the next reading
     except (OSError, ValueError):
         pass
 
@@ -240,6 +274,13 @@ def add_totals(h, now):
     little when a reply is cancelled: a dip without a restart adds nothing."""
     cur = {k: int(h.get(src) or 0) for k, src in TOTAL_KEYS.items()}
     last = _totals["last"]
+    if _totals["cached_tokens"] is None:
+        # Cached tokens were not counted before: estimate the past from this run's share of cached prompt tokens
+        # (a fair guess, the same clients send the same kind of work), and count exactly from here on.
+        share = cur["cached_tokens"] / cur["prompt_tokens"] if cur["prompt_tokens"] else 0.0
+        _totals.update(cached_tokens=round(_totals["prompt_tokens"] * share), cached_estimated_before=now)
+        if last is not None:
+            last["cached_tokens"] = cur["cached_tokens"]
     peak = _fast["tps_peak_window"] > _totals["peak_tps"]
     if peak:
         _totals.update(peak_tps=round(_fast["tps_peak_window"], 1), peak_tps_t=now)
@@ -247,7 +288,7 @@ def add_totals(h, now):
         _totals.update(cur, since=now)
     else:
         restarted = cur["requests"] < last["requests"] or _service_age() < now - (_totals["last_t"] or now)
-        gained = {k: cur[k] if restarted else max(0, cur[k] - last[k]) for k in cur}
+        gained = {k: cur[k] if restarted else max(0, cur[k] - last.get(k, cur[k])) for k in cur}
         if not any(gained.values()) and not peak:
             _totals.update(last=cur, last_t=now)  # a dip, or nothing new: no write
             return
@@ -268,7 +309,8 @@ def save_totals():
         _cache["error"] = "cannot save the all-time totals: %s" % e
 
 
-TOTALS_SHOWN = ("since", "requests", "prompt_tokens", "completion_tokens", "peak_tps", "peak_tps_t", "peak_since")
+TOTALS_SHOWN = ("since", "requests", "prompt_tokens", "completion_tokens", "cached_tokens", "cached_estimated_before",
+                "peak_tps", "peak_tps_t", "peak_since")
 
 
 def reset_peak():
@@ -307,9 +349,29 @@ def _window_rate(samples, span, whole=False):
     return (v1 - v0) / (t1 - t0)
 
 
+def all_time(h):
+    """The all-time token totals as of this /health reading: the saved totals plus what the counters gained since the
+    slow sampler last added them (the totals themselves are only written every few seconds)."""
+    last, out = _totals["last"], {}
+    for k in ("prompt_tokens", "completion_tokens", "cached_tokens"):
+        cur = int(h.get(TOTAL_KEYS[k]) or 0)
+        out[k] = (_totals[k] or 0) + (cur - last[k] if last and k in last and cur >= last[k] else 0)
+    return out
+
+
+def token_rates():
+    """Prompt and generated tokens per second over the last RATE_WINDOW_S (or as much of it as there is)."""
+    if len(_cnt) < 2 or _cnt[-1][0] - _cnt[0][0] < 10:
+        return None
+    (t0, p0, c0, k0), (t1, p1, c1, k1) = _cnt[0], _cnt[-1]
+    return {"prompt_per_s": round((p1 - p0) / (t1 - t0), 1), "completion_per_s": round((c1 - c0) / (t1 - t0), 2),
+            "cached_per_s": round((k1 - k0) / (t1 - t0), 1), "window_s": int(t1 - t0)}
+
+
 def live_numbers(h):
     """The Live card's figures, from the fast sampler's latest /health reading and its rolling means."""
     streams = h.get("streams", {})
+    A = all_time(h)
     return {
         "tokens_per_s": round(_fast["tps"], 1),
         "requests_running": h.get("requests_running", 0),
@@ -318,6 +380,11 @@ def live_numbers(h):
         "max_at_once": streams.get("max"),
         "requests_served": h.get("requests_total", 0),
         "tokens_generated": h.get("completion_tokens_total", 0),
+        "prompt_tokens": h.get("prompt_tokens_total", 0),
+        "cached_tokens": h.get("cached_tokens_total", 0),
+        "all_prompt_tokens": A["prompt_tokens"], "all_completion_tokens": A["completion_tokens"],
+        "all_cached_tokens": A["cached_tokens"],
+        "token_rates": token_rates(),
         "pool_free_pct": round(100 * h.get("pool_free_tokens", 0) / max(1, h.get("pool_tokens", 1))),
         "cable_mb_s": None if _fast["mb_s"] is None else round(_fast["mb_s"]),
         "progress": _fast["prog"], "smooth_s": SMOOTH_S,
@@ -337,6 +404,11 @@ def sample_fast_forever():
                 _tok.clear()  # the server is down, or its counter started over with it
             if tok is not None:
                 _tok.append((now, tok))
+            pt = int(h.get("prompt_tokens_total") or 0) if ok else None
+            if pt is None or (_cnt and pt < _cnt[-1][1]):  # down, or restarted (generated tokens can dip on a cancel)
+                _cnt.clear()
+            if pt is not None:
+                _cnt.append((now, pt, tok, int(h.get("cached_tokens_total") or 0)))
             mb = cable_sample(now)
             if mb is None:
                 _mb.clear()
@@ -417,6 +489,7 @@ def sample_forever():
                 "weights": weights, "switching": switching(),
                 "live": live_numbers(h) if h and h.get("ok") else None,
                 "totals": {k: _totals[k] for k in TOTALS_SHOWN},
+                "rates": {"list": RATES, "default": RATE_DEFAULT},
                 "nodes": nodes, "download": downloads(), "updated": int(now), "error": None,
                 "connections": conns, "stuck_after_s": STUCK_S,
                 "unmatched_requests": unmatched,
