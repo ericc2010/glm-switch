@@ -137,6 +137,21 @@ change. Cached tokens are counted since 29 Oct 2026; before that they are estima
 **For other tools:** `GET /api/status` returns everything as JSON. `state` is one of `up`, `starting`, `switching`,
 `down` or `failed`; `totals` holds the all-time counts.
 
+## Reports
+
+`/reports` (the **Reports** tab) shows history over 1 h, 6 h, 24 h, 7 d or 30 d: generated tokens, completed requests,
+throughput, and each Spark's GPU utilization and temperature, with a node filter, a data table and CSV export. The page
+records it itself, whether or not a browser is open: the samplers it already runs feed one-minute aggregates into
+`~/.local/state/glm-switch/history.sqlite3` (SQLite from Python's standard library), kept 31 days, about 25 MB.
+
+- Tokens and requests are exact increments of the server's counters between readings a second apart, counted the same
+  way as the all-time totals. Across a gap (the model down, `/health` not answering, the page restarting) nothing is
+  credited; the gap stays blank rather than being spread or filled with zeros. Zero means nothing ran.
+- GPU readings come every ~20 s while the model is up; each stands for the time until the next, at most 30 s.
+- Every bucket carries its coverage, so a partly observed hour says so. Nothing before the first recorded minute exists.
+- `GET /api/reports?range=1h|6h|24h|7d|30d` returns it as JSON (`report` follows the Reports v1.1 history contract,
+  `mode: historical`). Tests: `python3 -m unittest discover -s tests`.
+
 ## What a switch does
 
 1. Refuses if another switch is running, a download is running (`prepare.sh`), requests are running (unless `--force`),

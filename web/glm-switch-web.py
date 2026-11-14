@@ -8,6 +8,8 @@ second (the meters are means over the last few seconds), a slow one does the res
   GET  /static/...   the page's stylesheet, script, fonts and gauge component (web/static)
   GET  /api/status   state, live numbers, all-time totals, the API price list, each Spark, downloads, the last switch's log (JSON, for other tools too)
   GET  /api/history  the last 10 minutes of tokens/s and cable MB/s, one sample a second
+  GET  /reports      the Reports page: usage, throughput and GPU history over 1 h to 30 days (web/history.py)
+  GET  /api/reports?range=1h|6h|24h|7d|30d   that history as JSON (one-minute aggregates rolled up into buckets)
   POST /api/switch   {"target": "normal" | "ablit", "force": false}
   POST /api/restart  {"force": false}      restart the model on the weights it serves now
   POST /api/drop     {"peer": "ip:port" | "all"}   close a client's connection; the server cancels its request
@@ -26,6 +28,9 @@ import urllib.request
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+
+import history
 
 HOME = os.path.expanduser("~")
 TOOL = os.path.join(HOME, "bin", "glm-switch")
@@ -125,6 +130,8 @@ _orphan = {"n": 0, "since": None}  # requests held with no connection to drop, a
 _cable = {"t": None, "bytes": None, "slow_since": None}
 _wake = threading.Event()  # set when the cached state is stale: the sampler re-reads at once
 _diag = {"running": False, "file": None, "error": None, "finished": None}
+# Reports: one-minute aggregates of what the samplers read, kept 31 days (see history.py)
+HIST = history.History(os.path.join(HOME, ".local", "state", "glm-switch", "history.sqlite3"), [(n, r) for n, _t, r in NODES])
 
 
 def sh(cmd, timeout=20):
@@ -420,6 +427,7 @@ def sample_fast_forever():
             _fast.update(t=now, h=h, tps=_window_rate(_tok, SMOOTH_S), tps_peak_window=_window_rate(_tok, PEAK_S, whole=True),
                          mb_s=mb_s, prog=prog)
             _hist.append((int(now), round(_fast["tps"], 1) if ok else None, None if mb_s is None else round(mb_s)))
+            HIST.cluster_sample(now, h if ok else None, _fast["tps"])
             if ok and _cache.get("state") == "up" and _cache.get("live") is not None:
                 _cache["live"] = live_numbers(h)
                 _cache["updated"] = int(now)
@@ -466,6 +474,7 @@ def sample_forever():
                 with ThreadPoolExecutor(3) as ex:
                     nodes = list(ex.map(node_info, NODES))
                 nodes_t = now
+                HIST.node_sample(time.time(), nodes)
             conns = connections() if svc == "active" else []
             # requests the server holds beyond the connections that could hold one (the client hung up, or it was sent
             # from the head). The count is read before and after the connection scan and the smaller taken, so a request
@@ -606,9 +615,20 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._send(421, '{"error": "unknown host"}')
         path = self.path.split("?", 1)[0]
-        if path in ("/", "/classic"):
-            with open(os.path.join(WEBDIR, "classic.html" if path == "/classic" else "glm-switch-web.html"), "rb") as f:
+        if path in ("/", "/classic", "/reports"):
+            page = {"/": "glm-switch-web.html", "/classic": "classic.html", "/reports": "reports.html"}[path]
+            with open(os.path.join(WEBDIR, page), "rb") as f:
                 self._send(200, f.read(), "text/html; charset=utf-8")
+        elif path == "/api/reports":
+            key = parse_qs(self.path.partition("?")[2]).get("range", ["24h"])[0]
+            if key not in history.RANGES:
+                return self._send(400, json.dumps({"error": "range must be one of " + ", ".join(history.RANGES)}))
+            try:
+                body = HIST.report(key)
+            except Exception as e:  # an error, never an empty or made-up report
+                return self._send(500, json.dumps({"error": "history unavailable: %s" % e}))
+            out = {"report": body, "collecting_since": HIST.first_minute(), "collector_error": HIST.error}
+            self._send(200, json.dumps(out, separators=(",", ":")), public=True)
         elif path == "/api/status":
             self._send(200, json.dumps(status()), public=True)
         elif path == "/api/history":
@@ -667,8 +687,17 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def _stop(_sig, _frame):
+    """systemctl stop/restart: write the minutes still in memory, then go."""
+    HIST.flush(everything=True)
+    os._exit(0)
+
+
 if __name__ == "__main__":
+    import signal
+    signal.signal(signal.SIGTERM, _stop)
     load_totals()
     threading.Thread(target=sample_fast_forever, daemon=True).start()
     threading.Thread(target=sample_forever, daemon=True).start()
+    threading.Thread(target=HIST.run_flusher, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

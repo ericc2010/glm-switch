@@ -1,0 +1,9 @@
+/* Two destinations shared by the snapshot dashboard and historical reports. */
+.main-nav{display:flex;gap:26px;align-items:center;padding:0 28px;border-bottom:1px solid var(--border);background:var(--bg);min-height:47px}
+.main-nav a{display:inline-flex;align-items:center;gap:8px;align-self:stretch;position:relative;padding:13px 1px 12px;color:var(--text-muted);text-decoration:none;font-weight:600;font-size:13px;letter-spacing:.2px}
+.main-nav a:hover{color:var(--text)}
+.main-nav a[aria-current=page]{color:var(--accent)}
+.main-nav a[aria-current=page]::after{content:"";position:absolute;bottom:-1px;left:0;right:0;height:2px;background:var(--accent)}
+.main-nav svg{width:16px;height:16px;stroke-width:1.5}
+.main-nav .nav-caption{margin-left:auto;font:9px var(--font-mono);color:var(--text-muted);letter-spacing:1px;text-transform:uppercase}
+@media(max-width:680px){.main-nav{padding:0 16px;gap:24px}.main-nav .nav-caption{display:none}}

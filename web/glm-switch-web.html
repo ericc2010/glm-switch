@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/static/styles/fonts.css">
 <link rel="stylesheet" href="/static/styles/tokens.css">
 <link rel="stylesheet" href="/static/dashboard.css?v=savings2">
+<link rel="stylesheet" href="/static/reports/navigation.css?v=reports2">
 <script>try { var t = localStorage.getItem("dyno-theme"); if (t) document.documentElement.setAttribute("data-theme", t); } catch (e) {}</script>
 <script defer src="/static/components/gauges.js"></script>
 <script defer src="/static/dashboard.js?v=savings2"></script>
@@ -28,6 +29,11 @@
     </button>
   </div>
 </header>
+<nav class="main-nav" aria-label="Primary navigation">
+  <a href="/" aria-current="page"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="12" y="2" width="6" height="6" rx="1"/><rect x="2" y="12" width="6" height="6" rx="1"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>Dashboard</a>
+  <a href="/reports"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true"><path d="M2 2v16h16M5 13l4-5 4 3 5-7"/></svg>Reports</a>
+  <span class="nav-caption">Spark cluster / performance console</span>
+</nav>
 
 <main id="dashboard" class="dashboard">
   <div class="source-strip" id="source-strip"><span><span class="source-kicker">Cluster overview</span><span id="hero"></span></span><span class="source-right" id="source-right"></span></div>

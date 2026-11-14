@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en" data-theme="carbon-lime">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Reports · Spark Performance Dyno</title>
+<link rel="icon" href="/static/brand/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/styles/fonts.css">
+<link rel="stylesheet" href="/static/styles/tokens.css">
+<link rel="stylesheet" href="/static/dashboard.css?v=reports2">
+<link rel="stylesheet" href="/static/reports/navigation.css?v=reports2">
+<link rel="stylesheet" href="/static/reports/reports.css?v=reports2">
+<script>try { var t = localStorage.getItem("dyno-theme"); if (t) document.documentElement.setAttribute("data-theme", t); } catch (e) {}</script>
+<script defer src="/static/reports/summary.js?v=reports2"></script>
+<script defer src="/static/reports/charts.js?v=reports2"></script>
+<script defer src="/static/reports/reports.js?v=reports2"></script>
+</head>
+<body class="reports-page">
+<a class="skip-link" href="#reports">Skip to reports</a>
+<header class="app-header">
+  <a class="brand" href="/" aria-label="Spark Performance Dyno">
+    <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M36 4 10 36h19l-6 24 31-37H35L46 4Z" fill="var(--accent)"/></svg>
+    <span><span class="brand-main">Spark Performance</span>
+    <span class="brand-bottom"><strong>Dyno</strong><span>GLM-5.3 · DGX Sparks</span></span></span>
+  </a>
+  <div class="header-meta">
+    <button class="icon-button" id="open-settings" type="button" aria-label="Settings" title="Theme and settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m10 3-.6 2.3-2 .9-2.1-.7L3.3 9l1.6 1.6v2.8L3.3 15l2 3.5 2.1-.7 2 .9L10 21h4l.6-2.3 2-.9 2.1.7 2-3.5-1.6-1.6v-2.8L20.7 9l-2-3.5-2.1.7-2-.9L14 3z"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
+  </div>
+</header>
+<nav class="main-nav" aria-label="Primary navigation">
+  <a href="/"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="12" y="2" width="6" height="6" rx="1"/><rect x="2" y="12" width="6" height="6" rx="1"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>Dashboard</a>
+  <a href="/reports" aria-current="page"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true"><path d="M2 2v16h16M5 13l4-5 4 3 5-7"/></svg>Reports</a>
+  <span class="nav-caption">Spark cluster / performance console</span>
+</nav>
+  <main id="reports" class="reports" tabindex="-1">
+    <div class="report-heading"><div><div class="title-line"><h1>Reports</h1><span class="illustrative-badge recorded-badge">Recorded history</span></div><p>Usage, throughput and GPU thermals, recorded by this page once a second (GPUs about every 20 s).</p></div>
+      <div class="report-actions"><button class="button secondary-button" id="open-data"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M2 8h16M7 3v14M12 8v9M2 12h16"/></svg>View data</button><button class="button export-button" id="export-csv"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 12v5h14v-5"/></svg>Export CSV</button></div>
+    </div>
+    <section class="report-controls" aria-label="Report filters">
+      <div class="range-control"><span class="control-label" id="range-label">Time range</span><div class="range-buttons" role="group" aria-labelledby="range-label"><button data-range="1h" aria-pressed="false">1h</button><button data-range="6h" aria-pressed="false">6h</button><button data-range="24h" aria-pressed="true">24h</button><button data-range="7d" aria-pressed="false">7d</button><button data-range="30d" aria-pressed="false">30d</button></div></div>
+      <div class="window-control"><span class="control-label">Time window · UTC</span><span id="window-label" class="window-label">—</span></div>
+      <label class="node-control"><span class="control-label">Node metrics</span><select id="node-filter"><option value="all">All nodes</option></select></label>
+    </section>
+    <div class="report-context"><span id="aggregation-label">—</span><span class="scope-note">Tokens, requests and throughput are cluster-wide.</span></div>
+    <div class="state-notice" id="state-notice" role="status" hidden></div>
+    <section class="kpi-grid" aria-label="Selected range summary">
+      <article class="report-kpi"><div class="kpi-heading"><span>Generated tokens</span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m10 2 7 4v8l-7 4-7-4V6zM3 6l7 4 7-4M10 10v8"/></svg></div><div class="kpi-value accent" id="tokens-value">—</div><div class="kpi-foot"><span>Cluster-wide</span><span id="tokens-note">—</span></div></article>
+      <article class="report-kpi"><div class="kpi-heading"><span>Completed requests</span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2h8l4 4v12H4zM12 2v4h4M7 11l2 2 4-4"/></svg></div><div class="kpi-value" id="requests-value">—</div><div class="kpi-foot"><span>Cluster-wide</span><span id="requests-note">—</span></div></article>
+      <article class="report-kpi"><div class="kpi-heading"><span>Average GPU utilization</span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/><rect x="7" y="7" width="6" height="6"/><path d="M7 1v3m6-3v3M7 16v3m6-3v3M1 7h3m-3 6h3m12-6h3m-3 6h3"/></svg></div><div class="kpi-value" id="gpu-value">—</div><div class="kpi-foot"><span id="gpu-scope">All nodes</span><span id="gpu-note">—</span></div></article>
+      <article class="report-kpi"><div class="kpi-heading"><span>Maximum GPU temperature</span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 11.5V4a2 2 0 0 1 4 0v7.5a4 4 0 1 1-4 0Z"/><path d="M10 8v6"/><circle cx="10" cy="14.5" r="1"/></svg></div><div class="kpi-value" id="temp-value">—</div><div class="kpi-foot"><span id="temp-scope">All nodes</span><span id="temp-note">—</span></div></article>
+    </section>
+    <section class="chart-grid" aria-label="Historical charts">
+      <article class="chart-panel" aria-labelledby="throughput-heading"><div class="chart-heading"><div><h2 id="throughput-heading">Inference throughput</h2><p id="throughput-summary">—</p></div><span class="scope-badge">Cluster-wide</span></div><div class="chart-stage" id="throughput-chart"></div><div class="chart-footer"><span class="chart-legend"><i class="legend-line accent-line"></i>Mean <i class="legend-envelope"></i>Observed min–max</span><span id="throughput-coverage">—</span></div></article>
+      <article class="chart-panel" aria-labelledby="temperature-heading"><div class="chart-heading"><div><h2 id="temperature-heading">GPU temperature</h2><p id="temperature-summary">—</p></div><span class="metric-unit">°C</span></div><div class="chart-stage" id="temperature-chart"></div><div class="chart-footer node-legend" id="temperature-legend"></div></article>
+      <article class="chart-panel" aria-labelledby="utilization-heading"><div class="chart-heading"><div><h2 id="utilization-heading">GPU utilization</h2><p id="utilization-summary">—</p></div><span class="metric-unit">%</span></div><div class="chart-stage" id="gpu-chart"></div><div class="chart-footer node-legend" id="utilization-legend"></div></article>
+      <article class="chart-panel" aria-labelledby="volume-heading"><div class="chart-heading"><div><h2 id="volume-heading">Generated-token volume</h2><p id="volume-summary">—</p></div><span class="scope-badge">Cluster-wide</span></div><div class="chart-stage" id="volume-chart"></div><div class="chart-footer"><span class="chart-legend"><i class="legend-bar"></i>Observed tokens</span><span id="volume-coverage">—</span></div></article>
+    </section>
+    <div class="chart-guidance"><span>Hover or tap to inspect. Focus a chart and use ← → to step through time.</span><span>Gaps indicate missing observations.</span></div>
+    <section class="node-summary-panel" aria-labelledby="node-summary-heading"><div class="node-summary-heading"><div><h2 id="node-summary-heading">Node summary</h2><p id="node-summary-caption">Selected time range</p></div><span class="table-hint">Time-weighted means · observed peaks</span></div><div class="node-table-wrap"><table class="node-table"><caption class="sr-only">GPU and temperature summaries for all nodes in the selected time range.</caption><thead><tr><th scope="col">Compute node</th><th scope="col">Mean GPU</th><th scope="col">Peak GPU</th><th scope="col">Mean temp</th><th scope="col">Max temp</th><th scope="col">Coverage</th></tr></thead><tbody id="node-summary-body"></tbody></table></div></section>
+    <footer class="page-footer report-footer"><span>Spark Performance Dyno <span class="footer-divider">/</span> Reports · <a href="/api/reports?range=24h">/api/reports</a></span><span>All times UTC · observed values only · kept 31 days</span></footer>
+  </main>
+  <div class="sr-only" id="report-announcer" role="status" aria-live="polite" aria-atomic="true"></div><div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <div class="sr-only" id="report-announcer" role="status" aria-live="polite" aria-atomic="true"></div><div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <dialog class="data-dialog" id="data-dialog" aria-labelledby="data-heading"><div class="dialog-header"><div><span class="eyebrow">Accessible table</span><h2 id="data-heading">Report data</h2></div><button class="icon-button" data-close="data-dialog" aria-label="Close report data">×</button></div><div class="dialog-content"><p id="data-description">Raw aggregate buckets for the selected window. A dash means unavailable; zero is a measured zero.</p><div class="data-table-toolbar"><label for="table-series">Series</label><select id="table-series"><option value="cluster">Cluster-wide</option></select><span id="data-range-label"></span></div><div class="data-table-scroll" tabindex="0" aria-label="Report data table, scroll horizontally if needed"><table class="data-table" id="data-table"></table></div><div class="data-pagination"><button class="button secondary-button" id="data-prev">← Previous</button><span id="data-page-status" aria-live="polite"></span><button class="button secondary-button" id="data-next">Next →</button></div></div><div class="dialog-actions"><button class="button secondary-button" id="data-export">Export CSV</button><button class="button primary-button" data-close="data-dialog">Done</button></div></dialog>
+<dialog class="settings-dialog" id="settings-dialog" aria-labelledby="settings-heading">
+  <div class="dialog-header"><div><span class="eyebrow">This browser</span><h2 id="settings-heading">Settings</h2></div><button class="icon-button" type="button" data-close="settings-dialog" aria-label="Close settings">×</button></div>
+  <div class="dialog-content">
+    <fieldset class="theme-fieldset"><legend>Appearance</legend><div class="theme-options">
+      <label class="theme-choice"><input type="radio" name="theme" value="carbon-lime"><span class="theme-swatch" style="--swatch-bg:#101619;--swatch-accent:#9dff37;--swatch-text:#f4f7fa"><i></i><b></b><em></em></span><span>Carbon lime</span></label>
+      <label class="theme-choice"><input type="radio" name="theme" value="carbon-orange"><span class="theme-swatch" style="--swatch-bg:#151719;--swatch-accent:#ff9448;--swatch-text:#f5f5f4"><i></i><b></b><em></em></span><span>Carbon orange</span></label>
+      <label class="theme-choice"><input type="radio" name="theme" value="midnight-ice"><span class="theme-swatch" style="--swatch-bg:#101b2b;--swatch-accent:#63d7ff;--swatch-text:#edf8ff"><i></i><b></b><em></em></span><span>Midnight ice</span></label>
+      <label class="theme-choice"><input type="radio" name="theme" value="ivory-crimson"><span class="theme-swatch" style="--swatch-bg:#f4f0e8;--swatch-accent:#ac1232;--swatch-text:#1d252c"><i></i><b></b><em></em></span><span>Ivory crimson</span></label>
+    </div></fieldset>
+    <p class="settings-note">The theme is remembered in this browser only. Reports history is JSON at <a href="/api/reports?range=24h">/api/reports</a>; the Dashboard's is <a href="/api/status">/api/status</a>.</p>
+  </div>
+  <div class="dialog-actions"><button class="button primary-button" type="button" data-close="settings-dialog">Done</button></div>
+</dialog>
+<noscript><div class="noscript">JavaScript is required for the charts. The history is JSON at <a href="/api/reports?range=24h">/api/reports</a>.</div></noscript>
+</body>
+</html>
