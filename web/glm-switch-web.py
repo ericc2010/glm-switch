@@ -169,17 +169,77 @@ def switching():
 
 
 def health():
+    """The model server's state in TensorFold's /health shape (GLM). vLLM (DeepSeek) answers /health with an empty
+    200, so its /metrics are read into the same fields instead: every reader on this page sees one shape."""
     try:
         with urllib.request.urlopen(API + "/health", timeout=4) as r:
             return json.load(r)
     except (OSError, ValueError):
+        return vllm_health()
+
+
+VLLM_SUM = ("vllm:num_requests_running", "vllm:num_requests_waiting", "vllm:request_success_total",
+            "vllm:prompt_tokens_total", "vllm:generation_tokens_total", "vllm:prompt_tokens_cached_total",
+            "vllm:kv_cache_usage_perc")
+
+
+def vllm_metrics(text):
+    """Prometheus text to {metric: value}, labelled series of one metric summed (request_success_total is one series per
+    finish reason). Only the metrics VLLM_SUM names."""
+    out = {}
+    for line in text.splitlines():
+        if not line.startswith("vllm:"):
+            continue
+        name = line.split("{", 1)[0].split(" ", 1)[0]
+        if name in VLLM_SUM:
+            try:
+                out[name] = out.get(name, 0.0) + float(line.rsplit(" ", 1)[1])
+            except (ValueError, IndexError):
+                pass
+    return out
+
+
+def vllm_health(metrics_text=None):
+    """vLLM's /metrics as a TensorFold /health reading: None when the server is not answering. The API server only
+    starts once the model is loaded, so metrics that answer mean the model does."""
+    if metrics_text is None:
+        try:
+            with urllib.request.urlopen(API + "/metrics", timeout=4) as r:
+                metrics_text = r.read().decode("utf-8", "replace")
+        except (OSError, ValueError):
+            return None
+    m = vllm_metrics(metrics_text)
+    if "vllm:num_requests_running" not in m:
         return None
+    running, waiting = int(m["vllm:num_requests_running"]), int(m.get("vllm:num_requests_waiting", 0))
+    used = min(1.0, max(0.0, m.get("vllm:kv_cache_usage_perc", 0.0)))
+    return {"ok": True, "backend": "vllm", "busy": running + waiting > 0,
+            "requests_running": running, "requests_waiting": waiting,
+            "requests_total": int(m.get("vllm:request_success_total", 0)),
+            "prompt_tokens_total": int(m.get("vllm:prompt_tokens_total", 0)),
+            "completion_tokens_total": int(m.get("vllm:generation_tokens_total", 0)),
+            "cached_tokens_total": int(m.get("vllm:prompt_tokens_cached_total", 0)),
+            # vLLM reports the KV pool as a used fraction; the page shows the free share of it
+            "pool_tokens": 10000, "pool_free_tokens": round(10000 * (1 - used)),
+            "streams": {"decoding": running, "prefilling": 0, "filling": 0, "max": None}}
+
+
+MODEL_UNITS = {"glm": "glm53", "deepseek": "dsv4"}
+MODEL_NAMES = {"glm": "GLM-5.3-Flash", "deepseek": "DeepSeek V4 Flash"}
+
+
+def engine_unit():
+    """The systemd service of the model that is running or starting (GLM's when neither is)."""
+    for unit in ("dsv4", "glm53"):
+        if systemd(unit, "ActiveState") in ("active", "activating", "reloading"):
+            return unit
+    return "dsv4" if systemd("dsv4", "UnitFileState") == "enabled" else "glm53"
 
 
 def node_info(node):
     # one line each: the model container's status, uptime in seconds, MemAvailable in kB, cable ports with a link
     # (of the 2 physical ports), then the GPU's csv line last
-    rc, out = on(node, "echo \"C:$(docker ps --filter name=glm53-flash-tf --format '{{.Status}}')\"; "
+    rc, out = on(node, "echo \"C:$(docker ps --filter name=glm53-flash-tf --filter name=vllm-dspark --format '{{.Status}}' | head -1)\"; "
                        "echo \"U:$(cut -d. -f1 /proc/uptime)\"; "
                        "echo \"M:$(awk '/MemAvailable/{print $2}' /proc/meminfo)\"; "
                        "echo \"L:$(cat /sys/class/net/enp1s0f0np0/carrier /sys/class/net/enp1s0f1np1/carrier 2>/dev/null | grep -c 1)\"; "
@@ -336,9 +396,9 @@ def systemd(unit, prop):
 
 
 def _service_age():
-    """Seconds since glm53 last changed state (its start, when it is active)."""
+    """Seconds since the model's service last changed state (its start, when it is active)."""
     try:
-        mono = int(systemd("glm53", "StateChangeTimestampMonotonic")) / 1e6
+        mono = int(systemd(engine_unit(), "StateChangeTimestampMonotonic")) / 1e6
         return time.monotonic() - mono if mono else 0.0
     except ValueError:
         return 0.0
@@ -446,8 +506,9 @@ def sample_forever():
                 weights, weights_t = kv(sh([TOOL, "weights"], 60)[1]), now
             # the fast sampler's reading, unless it is stale (a hanging /health) or has not happened yet
             h = _fast["h"] if _fast["t"] and now - _fast["t"] < 5 else health()
-            svc = systemd("glm53", "ActiveState")
-            sub = systemd("glm53", "SubState")
+            unit = engine_unit()
+            svc = systemd(unit, "ActiveState")
+            sub = systemd(unit, "SubState")
             if h and h.get("ok"):
                 add_totals(h, now)
             # a crashed start sits in auto-restart (systemd shows it as activating) until its next try
@@ -475,7 +536,7 @@ def sample_forever():
                     nodes = list(ex.map(node_info, NODES))
                 nodes_t = now
                 HIST.node_sample(time.time(), nodes)
-            conns = connections() if svc == "active" else []
+            conns = connections() if svc == "active" or (h and h.get("ok")) else []
             # requests the server holds beyond the connections that could hold one (the client hung up, or it was sent
             # from the head). The count is read before and after the connection scan and the smaller taken, so a request
             # that finished in between is not an orphan; and it is reported only once it has lasted two readings.
@@ -495,6 +556,8 @@ def sample_forever():
             _cache.update({
                 "state": state, "state_seconds": secs, "service": svc,
                 "serving": st.get("serving", "unknown"), "configured": st.get("configured", "unknown"),
+                "model": st.get("model", "unknown"), "boot_model": st.get("boot model", "glm"), "unit": unit,
+                "models": models_list(st, weights), "backend": (h or {}).get("backend"),
                 "weights": weights, "switching": switching(),
                 "live": live_numbers(h) if h and h.get("ok") else None,
                 "totals": {k: _totals[k] for k in TOTALS_SHOWN},
@@ -529,21 +592,30 @@ def status():
             out["switch_started"] = None
     # the last finished switch: "... DONE: serving ablit, took 187s" or "... ROLLED BACK: serving normal, took 402s"
     # or "... RESTARTED: serving ablit, took 130s"; the log's first line names the action (normal, ablit, restart)
-    m = re.search(r"(DONE|ROLLED BACK|RESTARTED): serving (\w+), took (\d+)s", out.get("log", ""))
-    out["last_switch"] = {"result": m.group(1).lower(), "serving": m.group(2), "seconds": int(m.group(3)),
-                          "finished": os.path.getmtime(LOG)} if m and not out["switching"] else None
-    try:  # the log's first line names the action (normal, ablit, restart); the tail above may have lost it
+    m = re.search(r"(DONE|ROLLED BACK|RESTARTED): serving (\w+)(?: on (\w+))?, took (\d+)s", out.get("log", ""))
+    out["last_switch"] = {"result": m.group(1).lower(), "serving": m.group(2), "model": m.group(3) or "glm",
+                          "seconds": int(m.group(4)), "finished": os.path.getmtime(LOG)} if m and not out["switching"] else None
+    try:  # the log's first line names the action (normal, ablit, restart, use MODEL [weights]); the tail may have lost it
         with open(LOG) as f:
-            a = re.match(r"\S+ \S+ glm-switch (\w+)", f.readline())
+            a = re.match(r"\S+ \S+ glm-switch (\w+)(?: (\w+))?(?: (normal|ablit))?", f.readline())
     except OSError:
         a = None
     out["action"] = a.group(1) if a else None
+    out["action_model"] = a.group(2) if a and a.group(1) == "use" else None
+    out["action_target"] = (a.group(3) if a and a.group(1) == "use" else a.group(1) if a else None)
     out["diag"] = dict(_diag)
     return out
 
 
-def start_switch(target, force):
-    """target: normal, ablit or restart (the same lock, log and refusals)."""
+def models_list(st, weights):
+    """The page's model cards: each model glm-switch knows, its name, and which of its weights are on every Spark."""
+    ids = (st.get("models") or "glm").split()
+    return [{"id": m, "name": MODEL_NAMES.get(m, m),
+             "weights": {v: weights.get(f"{m} {v}", "missing") for v in ("normal", "ablit")}} for m in ids]
+
+
+def start_switch(target, force, model=None):
+    """target: normal, ablit or restart (the same lock, log and refusals); with model, `glm-switch use MODEL target`."""
     with _lock:
         try:  # glm-switch's own lock (flock(1) and fcntl.flock are the same lock): free, or a switch is running
             with open(LOCK, "a") as f:
@@ -552,7 +624,8 @@ def start_switch(target, force):
             return False, "a switch or restart is already running"
         # detached, so a restart of this page leaves it running; it writes its own log once it holds the lock.
         # stderr carries only what it says before that (or a refusal), read below
-        p = subprocess.Popen([TOOL, target] + (["--force"] if force else []), stdin=subprocess.DEVNULL,
+        cmd = [TOOL, "use", model, target] if model else [TOOL, target]
+        p = subprocess.Popen(cmd + (["--force"] if force else []), stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
         _child["proc"] = p
         try:
@@ -560,7 +633,7 @@ def start_switch(target, force):
         except subprocess.TimeoutExpired:
             return True, "started"
         if p.returncode == 0:
-            return True, "nothing to do: already serving " + target
+            return True, "nothing to do: already serving " + target + (" on " + MODEL_NAMES.get(model, model) if model else "")
         msg = (err or "").strip()
         if not msg:  # refused after taking the lock: the reason is the log's last line
             try:
@@ -680,7 +753,10 @@ class Handler(BaseHTTPRequestHandler):
             target = body.get("target")
             if target not in ("normal", "ablit"):
                 return self._send(400, '{"error": "target must be normal or ablit"}')
-            ok, msg = start_switch(target, bool(body.get("force")))
+            model = body.get("model")  # absent: the serving model's weights, as before
+            if model is not None and model not in MODEL_UNITS:
+                return self._send(400, '{"error": "model must be glm or deepseek"}')
+            ok, msg = start_switch(target, bool(body.get("force")), model)
         self._send(200 if ok else 409, json.dumps({"ok": ok, "message": msg}))
 
     def log_message(self, *a):

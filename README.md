@@ -152,12 +152,30 @@ records it itself, whether or not a browser is open: the samplers it already run
 - `GET /api/reports?range=1h|6h|24h|7d|30d` returns it as JSON (`report` follows the Reports v1.1 history contract,
   `mode: historical`). Tests: `python3 -m unittest discover -s tests`.
 
+## Two models: GLM-5.3-Flash and DeepSeek V4 Flash
+
+With `DSV4_DIR` in the config (the MiaAI-Lab DeepSeek V4 Flash DSpark recipe's folder, its `.env.dspark` set up for
+three Sparks), `install.sh` installs a `dsv4` service beside `glm53` and the page shows four profiles: each model with
+its Normal and Ablit weights. One model runs at a time.
+
+- `glm-switch use deepseek` / `glm-switch use glm ablit`: switch model (the weights default to that model's last choice).
+  `glm-switch normal|ablit` switch the serving model's weights. DeepSeek's Ablit is its official weights plus an
+  18 KiB refusal direction applied at load (`ABLITERATED=` in `.env.dspark`).
+- Only the chosen model's service is enabled, so a reboot brings back that model; `dsv4` conflicts with `glm53`, so
+  systemd never runs both. Between models the switch waits until every Spark has its memory back.
+- Clients keep the same address. Give every model the names your clients send (DeepSeek: `SERVED_MODEL_NAME` in
+  `.env.dspark`, space-separated aliases) and the agents need no change when the model changes.
+- The page reads vLLM's `/metrics` into the same fields as TensorFold's `/health`, so the Live card, totals and Reports
+  work on either model. A DeepSeek switch takes about 5-10 minutes warm; the first start after an update compiles for
+  15 minutes or more.
+
 ## What a switch does
 
 1. Refuses if another switch is running, a download is running (`prepare.sh`), requests are running (unless `--force`),
    or the target weights aren't complete at the pinned revision on every Spark.
-2. Sets `ABLIT=` in the recipe's `.env` (keeping `HF_TOKEN`), and refuses if `local.sh` or the environment overrides it.
-3. Restarts glm53 and waits until it answers. A crashed start is caught within about 10 seconds.
+2. Sets `ABLIT=` in GLM's `.env` (keeping `HF_TOKEN`) or `ABLITERATED=` in DeepSeek's `.env.dspark`, and refuses if
+   something else overrides it.
+3. Stops every model, waits for the memory, enables only the target model's service, starts it and waits until it answers. A crashed start is caught within about 10 seconds.
 4. Checks that the container really loaded the target weights, and sends one test question.
 5. If anything fails, it goes back to the weights that were serving before.
 

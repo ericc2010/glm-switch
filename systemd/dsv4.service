@@ -1,0 +1,24 @@
+[Unit]
+Description=DeepSeek V4 Flash Vision-Exp on 3x DGX Spark (vLLM TP=3, rank 0 + API on :8888)
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+# One model at a time: starting this stops GLM's service, and starting GLM's stops this one.
+Conflicts=glm53.service
+
+[Service]
+# The recipe's launcher starts the three ranks' containers, waits for the API, then exits; the containers stay up.
+Type=oneshot
+RemainAfterExit=yes
+User=@USER@
+Group=@USER@
+WorkingDirectory=@DSV4_DIR@
+ExecStartPre=@WAIT_FOR_WORKERS@
+ExecStart=@DSV4_DIR@/start-tp3.sh
+ExecStop=@DSV4_DIR@/stop-deepseek-v4-flash-dspark.sh
+# A cold start compiles for 10+ minutes on every Spark
+TimeoutStartSec=40min
+TimeoutStopSec=5min
+
+[Install]
+WantedBy=multi-user.target

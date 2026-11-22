@@ -7,7 +7,11 @@
   const NAMES = { normal: 'Normal', ablit: 'Ablit', none: 'No model', unknown: 'Unknown' };
   const STATE = { up: 'Up', starting: 'Starting', switching: 'Switching', down: 'Down', failed: 'Failed', unresponsive: 'Not answering' };
   const TONE = { up: 'success', starting: 'warning', switching: 'warning', down: 'danger', failed: 'danger', unresponsive: 'danger' };
-  const TYPICAL = { restart: 140, switch: 210 };  // a restart usually takes 2–2.5 min, a switch 3–4 min
+  const TYPICAL = { restart: 140, switch: 210, deepseek: 420 };  // GLM: a restart 2–2.5 min, a switch 3–4 min; DeepSeek ~6–8 min warm
+  const MODEL_NAMES = { glm: 'GLM-5.3-Flash', deepseek: 'DeepSeek V4 Flash' };
+  const DOWNTIME = { glm: 'about 2–6 minutes', deepseek: 'about 5–10 minutes (longer, 15+, the first time after an update, while it compiles)' };
+  // "DeepSeek V4 Flash · Ablit": the model and its weights; the model is left out when there is only one
+  const label = (s, model, weights) => ((s.models || []).length > 1 && MODEL_NAMES[model] ? MODEL_NAMES[model] + ' · ' : '') + (NAMES[weights] || weights);
   const WARN = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 3.2a1.7 1.7 0 0 1 3 0l6.1 10.9a1.7 1.7 0 0 1-1.5 2.5H3.9a1.7 1.7 0 0 1-1.5-2.5z"/><path d="M10 7v4.2"/><circle cx="10" cy="13.7" r=".65" fill="currentColor" stroke="none"/></svg>';
   const FILE = '<svg class="request-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 1h7l5 5v13H4z"/><path d="M11 1v6h5"/></svg>';
 
@@ -91,7 +95,8 @@
 
   function renderHeader(s) {
     const restarting = s.switching && s.action === 'restart';
-    const model = NAMES[s.serving] || s.serving;
+    const model = s.model && s.model !== 'none' ? label(s, s.model, s.serving) : NAMES[s.serving] || s.serving;
+    const target = s.action === 'use' ? label(s, s.action_model, s.action_target || s.configured) : NAMES[s.configured] || s.configured;
     $('pill').textContent = restarting ? 'Restarting' : STATE[s.state] || s.state;
     $('pill').className = 'pill tone-' + (TONE[s.state] || 'muted');
     const nodes = s.nodes || [], online = nodes.filter(n => n.reachable).length;
@@ -99,12 +104,13 @@
     $('cluster-status').className = 'cluster-status status-tone-' + tone;
     $('cluster-status').querySelector('.status-text').textContent = `${online} / ${nodes.length || '—'} Sparks online`;
     if (nodes.length) $('brand-count').textContent = `${WORDS[nodes.length] || nodes.length} DGX Sparks`;
+    if (s.model && MODEL_NAMES[s.model]) $('brand-model').textContent = MODEL_NAMES[s.model].replace('-Flash', '').replace(' Flash', '');
     const hero = {
       up: `<b>${model} model is answering</b> for ${dur(s.state_seconds)}`,
       starting: `<b>Loading the model on ${allSparks()}</b> for ${dur(s.state_seconds)} (usually 2–6 min)`,
-      switching: restarting ? `<b>Restarting the ${model} model</b>` : `<b>Switching to ${NAMES[s.configured] || s.configured}</b>`,
+      switching: restarting ? `<b>Restarting the ${model} model</b>` : `<b>Switching to ${target}</b>`,
       down: '<b>The model is stopped</b>',
-      failed: '<b>The model failed to start</b>; it retries every minute (see the last switch log, or journalctl -u glm53)',
+      failed: `<b>The model failed to start</b> (see the last switch log, or journalctl -u ${s.unit || 'glm53'})`,
       unresponsive: `<b>The model process is running but its API is not answering</b> for ${dur(s.state_seconds)}: try Drop all, then Restart model`,
     }[s.state] || esc(s.state);
     $('hero').innerHTML = hero;
@@ -113,9 +119,10 @@
     let right = '';
     if (ls && !s.switching) {
       const ago = Math.round((s.now - ls.finished) / 60);
-      right = (ls.result === 'restarted' ? `last restart of ${NAMES[ls.serving] || ls.serving} took ${mmss(ls.seconds)}`
-        : ls.result === 'done' ? `last switch to ${NAMES[ls.serving] || ls.serving} took ${mmss(ls.seconds)}`
-        : `last switch failed, back on ${NAMES[ls.serving] || ls.serving} after ${mmss(ls.seconds)}`)
+      const was = label(s, ls.model, ls.serving);
+      right = (ls.result === 'restarted' ? `last restart of ${was} took ${mmss(ls.seconds)}`
+        : ls.result === 'done' ? `last switch to ${was} took ${mmss(ls.seconds)}`
+        : `last switch failed, back on ${was} after ${mmss(ls.seconds)}`)
         + (ago < 1 ? ' · just now' : ago < 120 ? ` · ${ago} min ago` : '');
     }
     $('source-right').textContent = right.toUpperCase();
@@ -124,7 +131,7 @@
 
     // the switch timer strip
     if (s.switching && s.switch_started) {
-      typical = restarting ? TYPICAL.restart : TYPICAL.switch;
+      typical = (s.action === 'use' ? s.action_model : s.model) === 'deepseek' ? TYPICAL.deepseek : restarting ? TYPICAL.restart : TYPICAL.switch;
       clock = { started: s.switch_started, offset: s.now - Date.now() / 1000 };
       $('switch-strip').hidden = false;
       $('step').textContent = stepOf(s.log || '') + ` · usually ${mmss(typical - 30)}–${mmss(typical + 30)}`;
@@ -153,7 +160,7 @@
     $('gpu-gauge').innerHTML = DynoGauges.percent({ value: mean == null ? null : Math.round(mean), label: 'AVG GPU', id: 'average-gpu', unavailable: mean == null });
     $('gpu-coverage').textContent = `${gpus.length} / ${(s.nodes || []).length}`;
     $('memory-gauge').innerHTML = DynoGauges.percent({ value: L ? L.pool_free_pct : null, label: 'FREE', id: 'memory-pool-free', unavailable: !L });
-    $('requests-value').textContent = L ? `${L.requests_running} / ${L.max_at_once}` : '— / —';
+    $('requests-value').textContent = L ? (L.max_at_once == null ? `${L.requests_running}` : `${L.requests_running} / ${L.max_at_once}`) : '— / —';  // vLLM reports no maximum
     $('requests-caption').textContent = L && L.requests_waiting ? `${L.requests_waiting} more queued` : "of the engine's lanes";
     const G = L && L.progress;
     glideTo('cable', L ? L.cable_mb_s : null, v => {
@@ -218,14 +225,16 @@
   function renderModels(s) {
     const W = s.weights || {};
     $('models-caption').textContent = s.switching ? 'switch in progress' : s.state === 'up' ? 'live' : STATE[s.state] || '';
-    $('model-grid').innerHTML = ['normal', 'ablit'].map(m => {
-      const ready = W[m] === 'ready', active = s.serving === m && s.state === 'up', ablit = m === 'ablit';
-      const canSwitch = ready && !busy && !active;
+    const models = (s.models && s.models.length) ? s.models : [{ id: 'glm', name: MODEL_NAMES.glm, weights: W }];
+    $('model-grid').innerHTML = models.flatMap(M => ['normal', 'ablit'].map(v => {
+      const ready = (M.weights || {})[v] === 'ready', ablit = v === 'ablit';
+      const serving = s.model === M.id && s.serving === v, active = serving && s.state === 'up';
+      const name = label(s, M.id, v), canSwitch = ready && !busy && !active, many = models.length > 1;
       const action = active ? '<span class="model-action-caption">Current profile · answering</span>'
-        : `<button type="button" class="model-switch ${ablit ? 'warning-switch' : ''}" data-model="${m}" ${canSwitch ? '' : 'disabled'} title="Switch to ${NAMES[m]}">${ablit ? WARN + '<span class="sr-only">Warning: </span>' : ''}<span class="model-switch-label">Switch to ${NAMES[m]}</span></button>`;
-      return `<div class="model-card${active ? ' is-active' : ''}"><div class="model-title"><span class="model-selector" aria-hidden="true"></span><span class="model-name">${NAMES[m]}</span><span class="activity-badge">${active ? 'Active' : s.serving === m ? STATE[s.state] || s.state : 'Standby'}</span></div>
+        : `<button type="button" class="model-switch ${ablit ? 'warning-switch' : ''}" data-model="${M.id}" data-weights="${v}" ${canSwitch ? '' : 'disabled'} title="Switch to ${name}">${ablit ? WARN + '<span class="sr-only">Warning: </span>' : ''}<span class="model-switch-label">Switch to ${name}</span></button>`;
+      return `<div class="model-card${active ? ' is-active' : ''}">${many ? `<span class="model-family">${esc(M.name || M.id)}</span>` : ''}<div class="model-title"><span class="model-selector" aria-hidden="true"></span><span class="model-name" title="${name}">${many ? NAMES[v] : name}</span><span class="activity-badge">${active ? 'Active' : serving ? STATE[s.state] || s.state : 'Standby'}</span></div>
         <span class="model-readiness">${ready ? `<span class="ready-word">Ready</span> on ${allSparks()}` : '<span class="notready-word">Not ready</span> · weights incomplete'}</span>${action}</div>`;
-    }).join('');
+    })).join('');
     $('menu-drop').disabled = s.switching || !(s.connections || []).length;
     $('menu-restart').disabled = !!s.switching;  // not during a start or a hang: a hang is what it is for
     const D = s.diag || {};
@@ -439,7 +448,7 @@
       n = L ? (L.requests_running || 0) + (L.requests_waiting || 0) : 0;
     } catch {}
     const ok = await confirmDialog({ eyebrow: 'Unstick · step 03', tone: 'danger', title: 'Restart the model?', confirm: 'Restart model',
-      description: `The same weights are reloaded on ${allSparks()}: about 2–3 minutes with no model; clients get connection errors meanwhile.` + (n ? ` <strong>${n} request(s) running or queued are cut off.</strong>` : ' No request is running right now.'),
+      description: `The same weights are reloaded on ${allSparks()}: about ${(S || {}).model === 'deepseek' ? '5–10' : '2–3'} minutes with no model; clients get connection errors meanwhile.` + (n ? ` <strong>${n} request(s) running or queued are cut off.</strong>` : ' No request is running right now.'),
       body: '<div class="detail-note">Only for a real hang: a dropped request that still counts as running after 30 s, or the API not answering. Capture diagnostics first if you have not.</div>' });
     if (!ok) return;
     const j = await post('/api/restart', { force: n > 0 });  // the confirm named what it cuts off; more since then and it refuses
@@ -453,15 +462,16 @@
     notify(j.ok ? 'Collecting diagnostics: metrics, connections and every Spark\'s logs (about 30 s).' : j.message, j.ok ? '' : 'danger');
     refresh();
   }
-  async function go(target) {
-    const ablit = target === 'ablit';
+  async function go(model, target) {
+    const ablit = target === 'ablit', s = S || {}, name = label(s, model, target);
+    const other = s.model && s.model !== 'none' && s.model !== model;
     const ok = await confirmDialog({ eyebrow: ablit ? 'Warning · model change' : 'Model change', tone: ablit ? 'warning' : '', kind: ablit ? 'warning' : 'primary',
-      title: `Switch to ${NAMES[target]}?`, confirm: `Switch to ${NAMES[target]}`,
-      description: `The model stops for about 2–6 minutes while the other weights load on ${allSparks()}; clients get connection errors meanwhile. Both profiles answer to the same name, so nothing else changes. If the new one fails to start, it goes back by itself.`,
+      title: `Switch to ${name}?`, confirm: `Switch to ${name}`,
+      description: `The model stops for ${DOWNTIME[model] || DOWNTIME.glm} while ${other ? MODEL_NAMES[model] || model : 'the other weights'} load${other ? 's' : ''} on ${allSparks()}; clients get connection errors meanwhile. ${other ? 'Every model answers at the same address and to the same model names, so the agents keep working; they get a different model.' : 'Both profiles answer to the same name, so nothing else changes.'} If the new one fails to start, it goes back by itself.`,
       body: (ablit ? `<div class="model-warning-note">${WARN}<p><strong>Ablit is the modified weights.</strong> Make sure that is what you want serving before confirming.</p></div>` : '')
         + ($('force').checked ? '<div class="detail-note"><strong>Running requests will be cut off</strong> (the box under the profiles is ticked).</div>' : '<div class="detail-note">If requests are running the switch refuses; tick the box under the profiles to cut them off.</div>') });
     if (!ok) return;
-    const j = await post('/api/switch', { target, force: $('force').checked });
+    const j = await post('/api/switch', { model, target, force: $('force').checked });
     said(j.message);
     if (!j.ok || j.message !== 'started') notify(j.message, 'danger');
     busy = true; refresh();
@@ -470,7 +480,7 @@
   /* ---------- wiring ---------- */
   function closeRecovery(focus) { recoveryMenu.hidden = true; recoveryButton.setAttribute('aria-expanded', 'false'); if (focus) recoveryButton.focus(); }
   $('nodes-grid').addEventListener('click', e => { const b = e.target.closest('[data-node-index]'); if (b) showNode(Number(b.dataset.nodeIndex)); });
-  $('model-grid').addEventListener('click', e => { const b = e.target.closest('[data-model]'); if (b && !b.disabled) go(b.dataset.model); });
+  $('model-grid').addEventListener('click', e => { const b = e.target.closest('[data-model]'); if (b && !b.disabled) go(b.dataset.model, b.dataset.weights); });
   $('request-list').addEventListener('click', e => { const b = e.target.closest('button.drop-button'); if (b && !b.disabled) dropPeer(b.dataset.peer); });
   $('request-help').addEventListener('click', showRequestHelp);
   $('reset-peak').addEventListener('click', resetPeak);

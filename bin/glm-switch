@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# glm-switch: switch the GLM-5.3 cluster between the published weights and the Ablit weights.
-#   glm-switch status            which weights are serving, and whether the cluster is up
-#   glm-switch weights           which weights are complete on all three Sparks
-#   glm-switch normal|ablit      switch (refuses while requests are running; --force to switch anyway)
+# glm-switch: switch the cluster between its models (GLM-5.3-Flash, and DeepSeek V4 Flash when DSV4_DIR is set) and,
+# for each, between the published weights and the Ablit weights.
+#   glm-switch status            which model and weights are serving, and whether the cluster is up
+#   glm-switch weights           which model/weights pairs are complete on all three Sparks
+#   glm-switch use MODEL [normal|ablit]   switch model (glm or deepseek); the weights default to that model's last choice
+#   glm-switch normal|ablit      switch the serving model's weights (refuses while requests are running; --force anyway)
 #   glm-switch restart           restart the model on the weights it serves now (refuses while requests run; --force)
 #   glm-switch conns [--tsv]     the clients connected to the model server: streaming, waiting for a reply, paused, gone or idle
 #   glm-switch drop PEER|all     close a client's connection (ip:port from conns): the server cancels its request
 #   glm-switch diag              save a diagnostics bundle (metrics, connections, logs of every Spark) in ~/glm-diag
 # Flags: --force, --no-rollback, --tsv
-# The choice is the ABLIT= line in the recipe's .env; the glm53 systemd service does the start.
+# GLM's choice is the ABLIT= line in its recipe's .env, started by the glm53 systemd service. DeepSeek's is the
+# ABLITERATED= line in its recipe's .env.dspark, started by the dsv4 service (systemd/dsv4.service). Only the chosen
+# model's service is enabled, so a reboot starts one model; the two services also conflict, so systemd never runs both.
 # A switch logs to ~/glm-switch.log and holds /tmp/glm-switch.lock (its pid in /tmp/glm-switch.pid).
 set -uo pipefail
 
@@ -28,6 +32,15 @@ NORMAL_DIR=models--Mia-AiLab--GLM-5.3-Flash-EXL3-4bpw-TensorFold
 ABLIT_DIR=models--Mia-AiLab--GLM-5.3-Flash-EXL3-4bpw-TensorFold-Ablit
 HUB=.cache/huggingface/hub
 BOOT_BUDGET=900
+# DeepSeek V4 Flash (vLLM, the MiaAI-Lab DSpark recipe run at TP=3). Optional: without DSV4_DIR only GLM exists.
+DSV4_DIR=${DSV4_DIR:-}
+DSV4_ENV=$DSV4_DIR/.env.dspark
+DSV4_HUB=models--deepseek-ai--DeepSeek-V4-Flash-Vision-Exp
+DSV4_ABLATION=.cache/huggingface/dspark-ablation/direction_r1.pt
+DSV4_CONTAINER=deepseek-v4-flash-vllm-dspark-1
+DSV4_BOOT_BUDGET=${DSV4_BOOT_BUDGET:-1800}   # a cold start compiles for 10+ minutes; a warm one takes ~5
+MIN_FREE_GB=${MIN_FREE_GB:-100}               # what every Spark must have back before the next model starts
+MODELS=(glm); [[ -n $DSV4_DIR && -f $DSV4_ENV ]] && MODELS+=(deepseek)
 LOCK=/tmp/glm-switch.lock
 PIDFILE=/tmp/glm-switch.pid
 LOG=$HOME/glm-switch.log
@@ -35,17 +48,46 @@ LOG=$HOME/glm-switch.log
 die() { echo "glm-switch: $*" >&2; exit 1; }
 root() { timeout 300 ${ROOT_CMD:-sudo -n} "$@"; }   # glm53's TimeoutStopSec is 4 min
 
-serving() {  # the weights the running head container loaded: normal, ablit or none
-  local cmd; cmd=$(docker inspect -f '{{join .Args " "}}' glm53-flash-tf 2>/dev/null) || { echo none; return; }
-  case "$cmd" in *"$ABLIT_DIR"*) echo ablit ;; *"$NORMAL_DIR"*) echo normal ;; *) echo unknown ;; esac
+unit_of() { [[ $1 == deepseek ]] && echo dsv4 || echo glm53; }
+has_unit() { [[ -n "$(systemctl show -p LoadState --value "$1" 2>/dev/null | grep -x loaded)" ]]; }
+known_model() { local m; for m in "${MODELS[@]}"; do [[ $m == "$1" ]] && return 0; done; return 1; }
+
+active_model() {  # the model whose engine container runs on the head: glm, deepseek or none
+  if docker ps -q --filter name=glm53-flash-tf | grep -q .; then echo glm
+  elif [[ -n $DSV4_DIR ]] && docker ps -q --filter "name=$DSV4_CONTAINER" | grep -q .; then echo deepseek
+  else echo none; fi
+}
+configured_model() {  # the model that starts at boot: the one whose service is enabled (GLM when neither is)
+  [[ -n $DSV4_DIR ]] && [[ "$(systemctl is-enabled dsv4 2>/dev/null)" == enabled ]] && echo deepseek || echo glm
+}
+
+serving() {  # the weights the running engine loaded: normal, ablit or none
+  local cmd
+  case $(active_model) in
+    glm) cmd=$(docker inspect -f '{{join .Args " "}}' glm53-flash-tf 2>/dev/null) || { echo none; return; }
+         case "$cmd" in *"$ABLIT_DIR"*) echo ablit ;; *"$NORMAL_DIR"*) echo normal ;; *) echo unknown ;; esac ;;
+    deepseek) docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$DSV4_CONTAINER" 2>/dev/null |
+                grep -qx 'ABLATE=1' && echo ablit || echo normal ;;
+    *) echo none ;;
+  esac
 }
 # config.sh's own reading of ABLIT (local.sh, then .env), so this always agrees with what a start will load
 recipe() { (cd "$REPO" && env -u ABLIT bash -c "${1:+export ABLIT=$1; }source scripts/config.sh >/dev/null 2>&1; echo \"\$ABLIT \$MODEL_REVISION\""); }
-configured() { [[ "$(recipe | cut -d' ' -f1)" == 1 ]] && echo ablit || echo normal; }
-up() { curl -sf -m 4 "$API/health" | grep -q '"ok": true'; }
-running() {  # requests running or waiting on the server (0 when it is down)
+dsv4_get() { grep -m1 "^$1=" "$DSV4_ENV" 2>/dev/null | cut -d= -f2- | tr -d "\"'"; }
+configured() {  # $1 = model (default: the serving one, else the configured one): the weights its next start loads
+  local m=${1:-$(active_model)}; [[ $m == none ]] && m=$(configured_model)
+  if [[ $m == deepseek ]]; then [[ "$(dsv4_get ABLITERATED)" == 1 ]] && echo ablit || echo normal
+  else [[ "$(recipe | cut -d' ' -f1)" == 1 ]] && echo ablit || echo normal; fi
+}
+up() {  # $1 = model (default: the serving one): its API answers
+  case ${1:-$(active_model)} in
+    deepseek) curl -sf -m 4 "$API/v1/models" | grep -q '"id"' ;;   # vLLM's /health is an empty 200 before the model is in
+    *) curl -sf -m 4 "$API/health" | grep -q '"ok": true' ;;
+  esac
+}
+running() {  # requests running or waiting on the server, either engine's metrics (0 when it is down)
   curl -s -m 4 "$API/metrics" 2>/dev/null |
-    awk '/^tensorfold:requests_(running|waiting)[ {]/ { s += $NF } END { print int(s) }'
+    awk '/^(tensorfold:requests_(running|waiting)|vllm:num_requests_(running|waiting))[ {]/ { s += $NF } END { print int(s) }'
 }
 
 label() {  # $1 = client ip: its name from CLIENTS ("ip=name ..." in the config), else the ip
@@ -103,59 +145,112 @@ conns() {  # one tab-separated line per client: peer, state, seconds since its r
   mv -f "$CONN_STATE.tmp" "$CONN_STATE" 2>/dev/null
 }
 
-set_mode() {  # $1 = normal|ablit: replace every ABLIT= line of .env (export/quoted forms too), keep the rest (HF_TOKEN)
-  local v=0; [[ $1 == ablit ]] && v=1
-  ( umask 077; { grep -Ev '^[[:space:]]*(export[[:space:]]+)?ABLIT=' "$ENV" 2>/dev/null; echo "ABLIT=$v"; } > "$ENV.tmp" ) &&
-    mv "$ENV.tmp" "$ENV" && chmod 600 "$ENV"
-  [[ "$(configured)" == "$1" ]] || die "ABLIT is set elsewhere (scripts/local.sh or the environment) and overrides .env; fix that first"
+set_mode() {  # $1 = model, $2 = normal|ablit: the weights that model's next start loads
+  local v=0; [[ $2 == ablit ]] && v=1
+  if [[ $1 == deepseek ]]; then   # ABLITERATED= in .env.dspark (chmod 600, keep the rest)
+    ( umask 077; { grep -Ev '^[[:space:]]*(export[[:space:]]+)?ABLITERATED=' "$DSV4_ENV"; echo "ABLITERATED=$v"; } > "$DSV4_ENV.tmp" ) &&
+      mv "$DSV4_ENV.tmp" "$DSV4_ENV" && chmod 600 "$DSV4_ENV"
+  else                            # every ABLIT= line of .env (export/quoted forms too), keep the rest (HF_TOKEN)
+    ( umask 077; { grep -Ev '^[[:space:]]*(export[[:space:]]+)?ABLIT=' "$ENV" 2>/dev/null; echo "ABLIT=$v"; } > "$ENV.tmp" ) &&
+      mv "$ENV.tmp" "$ENV" && chmod 600 "$ENV"
+  fi
+  [[ "$(configured "$1")" == "$2" ]] || die "the $1 weights choice is set elsewhere (scripts/local.sh or the environment) and overrides it; fix that first"
 }
 
-have_weights() {  # $1 = normal|ablit: the pinned revision complete on the head and on every worker
-  local d=$NORMAL_DIR v=0 rev w check
-  [[ $1 == ablit ]] && { d=$ABLIT_DIR; v=1; }
+on_every_spark() {  # $1 = a check (bash) run in $HOME on the head and every worker; $2 = what it checks, for the message
+  (cd "$HOME" && bash -c "$1") || { echo "the head's $2 is not complete"; return 1; }
+  local w; for w in "${WORKERS[@]}"; do
+    ssh -o BatchMode=yes -o ConnectTimeout=5 "$w" "$1" </dev/null || { echo "$w's $2 is not complete"; return 1; }
+  done
+}
+
+have_weights() {  # $1 = model, $2 = normal|ablit: the pinned revision complete on the head and on every worker
+  local d=$NORMAL_DIR v=0 rev check
+  if [[ $1 == deepseek ]]; then   # Ablit is the official weights plus an 18 KiB refusal direction applied at load
+    rev=$(dsv4_get DSPARK_REVISION)
+    [[ -n "$rev" ]] || { echo "no DSPARK_REVISION in $DSV4_ENV"; return 1; }
+    check="test -f $HUB/$DSV4_HUB/snapshots/$rev/config.json && ! find -L $HUB/$DSV4_HUB/snapshots/$rev -type l | grep -q . && ! ls $HUB/$DSV4_HUB/blobs/*.incomplete >/dev/null 2>&1"
+    [[ $2 == ablit ]] && check="$check && test -s $DSV4_ABLATION"
+    on_every_spark "$check" "deepseek $2 weights ($rev)"; return
+  fi
+  [[ $2 == ablit ]] && { d=$ABLIT_DIR; v=1; }
   rev=$(recipe "$v" | cut -d' ' -f2)
   [[ -n "$rev" ]] || { echo "could not read the pinned revision"; return 1; }
   # the snapshot has config.json and no broken links, and no blob is still downloading
   check="test -f $HUB/$d/snapshots/$rev/config.json && ! find -L $HUB/$d/snapshots/$rev -type l | grep -q . && ! ls $HUB/$d/blobs/*.incomplete >/dev/null 2>&1"
-  (cd "$HOME" && bash -c "$check") || { echo "the head's $1 weights ($rev) are not complete"; return 1; }
-  for w in "${WORKERS[@]}"; do
-    ssh -o BatchMode=yes -o ConnectTimeout=5 "$w" "$check" </dev/null || { echo "$w's $1 weights ($rev) are not complete"; return 1; }
-  done
+  on_every_spark "$check" "glm $2 weights ($rev)"
 }
 
-service_failed() {  # the start died: systemd counts a restart, or waits to restart, or gave up
+service_failed() {  # $1 = unit: the start died (systemd counts a restart, waits to restart, or gave up)
   local sub nr
-  sub=$(systemctl show -p SubState --value glm53); nr=$(systemctl show -p NRestarts --value glm53)
-  [[ $sub == auto-restart || $sub == failed ]] || (( nr > NR0 ))
+  sub=$(systemctl show -p SubState --value "$1"); nr=$(systemctl show -p NRestarts --value "$1")
+  [[ $sub == auto-restart || $sub == failed ]] || (( ${nr:-0} > ${NR0:-0} ))
 }
 
-restart_and_wait() {
+free_gb() {  # $1 = local or an ssh target: MemAvailable in whole GB
+  local c="awk '/MemAvailable/{print int(\$2/1048576)}' /proc/meminfo"
+  if [[ $1 == local ]]; then bash -c "$c"; else ssh -o BatchMode=yes -o ConnectTimeout=5 "$1" "$c" </dev/null; fi
+}
+wait_for_memory() {  # every Spark back to MIN_FREE_GB available (up to 3 min), so the next engine budgets from a clean slate
+  local t0=$SECONDS n a low
+  while (( SECONDS - t0 < 180 )); do
+    low=""
+    for n in local "${WORKERS[@]}"; do a=$(free_gb "$n"); (( ${a:-0} >= MIN_FREE_GB )) || low="$low ${n#*@}:${a:-?}GB"; done
+    [[ -z $low ]] && { echo "$(date +%T) memory back on every Spark"; return 0; }
+    sleep 5
+  done
+  echo "$(date +%T) WARNING: memory still low after 3 min:$low (starting anyway)"
+}
+
+stop_engines() {  # both services, then anything still running outside them (a hand start), then wait for the memory
+  local u
+  for u in glm53 dsv4; do has_unit "$u" && root systemctl stop "$u"; done
+  if [[ -n $DSV4_DIR ]] && docker ps -q --filter "name=$DSV4_CONTAINER" | grep -q .; then
+    (cd "$DSV4_DIR" && ./stop-deepseek-v4-flash-dspark.sh >/dev/null 2>&1)
+  fi
+  [[ $(active_model) == none ]] || { echo "$(date +%T) an engine is still running after the stop:" $(active_model); return 1; }
+  wait_for_memory
+}
+
+restart_and_wait() {  # $1 = model: stop every engine, enable only $1's service, start it, wait for its API
+  local m=$1 u o budget=$BOOT_BUDGET t0
+  u=$(unit_of "$m"); [[ $m == deepseek ]] && budget=$DSV4_BOOT_BUDGET
+  has_unit "$u" || { echo "no $u service installed (run install.sh)"; return 1; }
   echo "$(date +%T) stopping the cluster..."
-  root systemctl stop glm53
-  NR0=$(systemctl show -p NRestarts --value glm53)
-  echo "$(date +%T) starting it (up to $((BOOT_BUDGET / 60)) min)..."
-  root systemctl start --no-block glm53
-  local t0=$SECONDS
-  while (( SECONDS - t0 < BOOT_BUDGET )); do
+  stop_engines || return 1
+  for o in glm53 dsv4; do   # only the chosen model starts at boot
+    has_unit "$o" || continue
+    if [[ $o == "$u" ]]; then root systemctl enable "$o" >/dev/null 2>&1; else root systemctl disable "$o" >/dev/null 2>&1; fi
+  done
+  NR0=$(systemctl show -p NRestarts --value "$u")
+  echo "$(date +%T) starting $m (up to $((budget / 60)) min)..."
+  root systemctl start --no-block "$u"
+  t0=$SECONDS
+  while (( SECONDS - t0 < budget )); do
     sleep 10
-    if up; then echo "$(date +%T) up after $((SECONDS - t0))s"; return 0; fi
-    if service_failed; then echo "$(date +%T) the start failed:"; journalctl -u glm53 -n 20 --no-pager --output=cat; return 1; fi
+    if up "$m"; then echo "$(date +%T) up after $((SECONDS - t0))s"; return 0; fi
+    if service_failed "$u"; then echo "$(date +%T) the start failed:"; journalctl -u "$u" -n 20 --no-pager --output=cat; return 1; fi
     echo "  waiting... $((SECONDS - t0))s"
   done
-  echo "not up after ${BOOT_BUDGET}s"; return 1
+  echo "not up after ${budget}s"; return 1
 }
 
-smoke() {
-  curl -s -m 120 "$API/v1/chat/completions" -H 'Content-Type: application/json' \
-    -d '{"model":"GLM-5.3-Flash-EXL3","messages":[{"role":"user","content":"Reply with exactly: ready"}],"max_tokens":8,"temperature":0,"chat_template_kwargs":{"enable_thinking":false}}' |
+smoke() {  # $1 = model: one short chat under that engine's own name and thinking switch
+  local body='{"model":"GLM-5.3-Flash-EXL3","messages":[{"role":"user","content":"Reply with exactly: ready"}],"max_tokens":8,"temperature":0,"chat_template_kwargs":{"enable_thinking":false}}'
+  [[ $1 == deepseek ]] && body='{"model":"'"$(dsv4_get SERVED_MODEL_NAME | cut -d' ' -f1)"'","messages":[{"role":"user","content":"Reply with exactly: ready"}],"max_tokens":8,"temperature":0,"chat_template_kwargs":{"thinking":false}}'
+  curl -s -m 120 "$API/v1/chat/completions" -H 'Content-Type: application/json' -d "$body" |
     python3 -c 'import sys,json; print("test reply:", json.load(sys.stdin)["choices"][0]["message"]["content"].strip())' 2>/dev/null ||
     { echo "test request FAILED"; return 1; }
 }
 
 status() {
+  local m; m=$(active_model)
+  echo "model:      $m"
   echo "serving:    $(serving)"
+  echo "boot model: $(configured_model)"
   echo "configured: $(configured)"
-  echo "service:    $(systemctl is-active glm53)"
+  echo "models:     ${MODELS[*]}"
+  echo "service:    $(systemctl is-active "$(unit_of "$([[ $m == none ]] && configured_model || echo "$m")")")"
   if up; then echo "api:        up, $(running) request(s) running or waiting"; else echo "api:        down"; fi
   local mb; mb=$(cable_mb_s 1)
   [[ -n $mb ]] && echo "cables:     $mb MB/s over 1 s (idle 0, one reply ~500, a prompt loading ~2300)"
@@ -173,13 +268,14 @@ node_diag() {  # what one Spark shows: run there (through ssh for a worker); roo
   local i
   echo "== $(hostname) $(date '+%F %T')"; uptime; free -g
   echo "== gpu"; timeout 30 nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,clocks.sm,power.draw --format=csv || echo "FAILED: nvidia-smi ($?)"
-  echo "== containers"; timeout 30 docker ps -a --filter name=glm53 --format '{{.Names}} {{.Status}}' || echo "FAILED: docker ps ($?)"
+  echo "== containers"; timeout 30 docker ps -a --filter name=glm53 --filter name=vllm-dspark --format '{{.Names}} {{.Status}}' || echo "FAILED: docker ps ($?)"
   echo "== ring links"
   for i in enp1s0f0np0 enp1s0f1np1 enP2p1s0f0np0 enP2p1s0f1np1; do
     ip -s -o link show "$i" 2>/dev/null; ethtool -S "$i" 2>/dev/null | grep -iE 'err|drop|discard|timeout' | grep -vE ': 0$' | sed "s/^/  $i/"
   done
   echo "== dmesg (last 150)"; timeout 60 ${ROOT_CMD:-sudo -n} dmesg -T 2>&1 | tail -150
-  echo "== model log (last 400)"; timeout 60 docker logs --tail 400 -t glm53-flash-tf 2>&1 || echo "FAILED: docker logs ($?)"
+  local c; c=$(docker ps -a --filter name=glm53-flash-tf --filter name=vllm-dspark --format '{{.Names}}' | head -1)
+  echo "== model log (last 400): ${c:-no model container}"; [[ -n $c ]] && { timeout 60 docker logs --tail 400 -t "$c" 2>&1 || echo "FAILED: docker logs ($?)"; }
 }
 
 diag() {
@@ -191,6 +287,7 @@ diag() {
   curl -s -m 5 "$API/metrics" > "$d/$name/metrics-0s.txt"; curl -s -m 5 "$API/health" > "$d/$name/health.json"
   ss -tnoi state established "( sport = :$API_PORT )" > "$d/$name/connections.txt"
   journalctl -u glm53 -n 300 --no-pager > "$d/$name/glm53-journal.txt" 2>&1
+  journalctl -u dsv4 -n 300 --no-pager > "$d/$name/dsv4-journal.txt" 2>&1
   node_diag > "$d/$name/node-head.txt" 2>&1 &
   for w in "${WORKERS[@]}"; do
     timeout 150 ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$w" \
@@ -209,11 +306,15 @@ diag() {
 cmd=${1:-status}; shift || true
 force=0; rollback=1; tsv=0; peer=
 for a in "$@"; do case $a in --force) force=1 ;; --no-rollback) rollback=0 ;; --tsv) tsv=1 ;;
-  -*) die "unknown flag $a" ;; *) [[ $cmd == drop && -z $peer ]] && peer=$a || die "unexpected argument $a" ;; esac; done
+  -*) die "unknown flag $a" ;;
+  *) if [[ $cmd == drop && -z $peer ]]; then peer=$a
+     elif [[ $cmd == use ]]; then peer="${peer:+$peer }$a"   # use MODEL [normal|ablit]
+     else die "unexpected argument $a"; fi ;; esac; done
 
 case $cmd in
   status) status ;;
-  weights) for m in normal ablit; do have_weights "$m" >/dev/null && echo "$m: ready" || echo "$m: missing"; done ;;
+  weights) for m in "${MODELS[@]}"; do for v in normal ablit; do
+             have_weights "$m" "$v" >/dev/null && echo "$m $v: ready" || echo "$m $v: missing"; done; done ;;
   conns)
     if (( tsv )); then conns; exit; fi
     printf '%-24s %-22s %-10s %8s %10s\n' CLIENT PEER STATE FOR SENT
@@ -242,27 +343,43 @@ case $cmd in
   diag) diag ;;
   restart)
     n=$(running); (( n == 0 || force )) || die "$n request(s) running or waiting; try again later or add --force"
+    m=$(active_model); [[ $m == none ]] && m=$(configured_model)
     now=$(serving)
-    if [[ $now == normal || $now == ablit ]] && [[ "$(configured)" != "$now" ]]; then
-      die "the config says $(configured) but $now is serving: a restart would switch; use glm-switch $now"; fi
+    if [[ $now == normal || $now == ablit ]] && [[ "$(configured "$m")" != "$now" ]]; then
+      die "the config says $(configured "$m") but $now is serving: a restart would switch; use glm-switch $now"; fi
     take_lock restart "$@"             # after the checks: a refusal leaves the last switch's log alone
-    if restart_and_wait && smoke; then echo "$(date +%T) RESTARTED: serving $(serving), took ${SECONDS}s"; exit 0; fi
-    echo "$(date +%T) the restart did not bring $now back up"; exit 1 ;;
-  normal|ablit)
+    if restart_and_wait "$m" && smoke "$m"; then echo "$(date +%T) RESTARTED: serving $(serving) on $m, took ${SECONDS}s"; exit 0; fi
+    echo "$(date +%T) the restart did not bring $m ($now) back up"; exit 1 ;;
+  normal|ablit|use)
+    # target model and weights: `use MODEL [normal|ablit]`, or `normal|ablit` for the serving (else the boot) model
+    if [[ $cmd == use ]]; then
+      read -r tm tv _ <<< "$peer"
+      known_model "${tm:-}" || die "use which model? one of: ${MODELS[*]}"
+      [[ -z ${tv:-} || $tv == normal || $tv == ablit ]] || die "weights must be normal or ablit, not $tv"
+      tv=${tv:-$(configured "$tm")}
+    else
+      tm=$(active_model); [[ $tm == none ]] && tm=$(configured_model); tv=$cmd
+    fi
     take_lock "$cmd" "$@"
-    if [[ "$(serving)" == "$cmd" ]] && up; then echo "already serving $cmd"; set_mode "$cmd"; exit 0; fi
+    if [[ "$(active_model)" == "$tm" && "$(serving)" == "$tv" ]] && up "$tm"; then
+      echo "already serving $tv on $tm"; set_mode "$tm" "$tv"; exit 0; fi
     pgrep -f scripts/prepare.sh >/dev/null && die "prepare.sh is running (a download or copy); try again when it ends"
-    have_weights "$cmd" || die "switch cancelled: get the weights first (ABLIT=$([[ $cmd == ablit ]] && echo 1 || echo 0) TP=3 scripts/prepare.sh)"
-    if [[ $cmd == ablit ]] && ! grep -q '^HF_TOKEN=hf_' "$ENV" 2>/dev/null; then die "no HF_TOKEN in $ENV"; fi
+    pgrep -f prepare-dspark-model-cache.sh >/dev/null && die "the DeepSeek prepare is running (a download or copy); try again when it ends"
+    have_weights "$tm" "$tv" || die "switch cancelled: get the $tm $tv weights onto every Spark first"
+    if [[ $tm == glm && $tv == ablit ]] && ! grep -q '^HF_TOKEN=hf_' "$ENV" 2>/dev/null; then die "no HF_TOKEN in $ENV"; fi
     n=$(running); (( n == 0 || force )) || die "$n request(s) running or waiting; try again later or add --force"
-    prev=$(serving); [[ $prev == normal || $prev == ablit ]] || prev=$(configured)
-    echo "switching: $(serving) -> $cmd"
-    set_mode "$cmd"
-    if restart_and_wait && [[ "$(serving)" == "$cmd" ]] && smoke; then echo "$(date +%T) DONE: serving $cmd, took ${SECONDS}s"; exit 0; fi
-    if (( rollback )) && [[ "$prev" != "$cmd" ]]; then
-      echo "!! $cmd did not come up; going back to $prev"
-      set_mode "$prev"; restart_and_wait && smoke && echo "$(date +%T) ROLLED BACK: serving $prev, took ${SECONDS}s"
+    pm=$(active_model); pv=$(serving)
+    if [[ $pm == none ]]; then pm=$(configured_model); pv=$(configured "$pm"); fi
+    [[ $pv == normal || $pv == ablit ]] || pv=$(configured "$pm")
+    echo "switching: $pv on $pm -> $tv on $tm"
+    set_mode "$tm" "$tv"
+    if restart_and_wait "$tm" && [[ "$(active_model)" == "$tm" && "$(serving)" == "$tv" ]] && smoke "$tm"; then
+      echo "$(date +%T) DONE: serving $tv on $tm, took ${SECONDS}s"; exit 0; fi
+    if (( rollback )) && [[ "$pm/$pv" != "$tm/$tv" ]]; then
+      echo "!! $tv on $tm did not come up; going back to $pv on $pm"
+      set_mode "$pm" "$pv"
+      restart_and_wait "$pm" && smoke "$pm" && echo "$(date +%T) ROLLED BACK: serving $pv on $pm, took ${SECONDS}s"
     fi
     exit 1 ;;
-  *) sed -n '2,13p' "$0"; exit 2 ;;
+  *) sed -n '2,/^# Flags/p' "$0"; exit 2 ;;
 esac
