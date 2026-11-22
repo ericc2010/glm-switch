@@ -13,6 +13,12 @@
   // "DeepSeek V4 Flash · Ablit": the model and its weights; the model is left out when there is only one
   const label = (s, model, weights) => ((s.models || []).length > 1 && MODEL_NAMES[model] ? MODEL_NAMES[model] + ' · ' : '') + (NAMES[weights] || weights);
   const WARN = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 3.2a1.7 1.7 0 0 1 3 0l6.1 10.9a1.7 1.7 0 0 1-1.5 2.5H3.9a1.7 1.7 0 0 1-1.5-2.5z"/><path d="M10 7v4.2"/><circle cx="10" cy="13.7" r=".65" fill="currentColor" stroke="none"/></svg>';
+  // Ablit's mark: a skull and crossbones in the same stroke style as the other icons (currentColor, 20 px grid)
+  const SKULL = '<svg class="skull" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M10 1.8c-3.5 0-5.9 2.4-5.9 5.4 0 1.8.8 3.1 2.1 3.9v1.5c0 .5.4.8.8.8h6c.4 0 .8-.3.8-.8v-1.5c1.3-.8 2.1-2.1 2.1-3.9 0-3-2.4-5.4-5.9-5.4z"/>'
+    + '<circle cx="7.7" cy="7.6" r="1.35" fill="currentColor" stroke="none"/><circle cx="12.3" cy="7.6" r="1.35" fill="currentColor" stroke="none"/>'
+    + '<path d="M10 9.4l-.75 1.35h1.5z" fill="currentColor" stroke="none"/><path d="M8.4 13.4v-1.3M10 13.4v-1.3M11.6 13.4v-1.3"/>'
+    + '<path d="M3.2 15.2l13.6 3.4M16.8 15.2L3.2 18.6"/><circle cx="3" cy="15" r=".9"/><circle cx="17" cy="15" r=".9"/><circle cx="3" cy="18.8" r=".9"/><circle cx="17" cy="18.8" r=".9"/></svg>';
   const FILE = '<svg class="request-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 1h7l5 5v13H4z"/><path d="M11 1v6h5"/></svg>';
 
   let S = null;            // the last status
@@ -231,8 +237,8 @@
       const serving = s.model === M.id && s.serving === v, active = serving && s.state === 'up';
       const name = label(s, M.id, v), canSwitch = ready && !busy && !active, many = models.length > 1;
       const action = active ? '<span class="model-action-caption">Current profile · answering</span>'
-        : `<button type="button" class="model-switch ${ablit ? 'warning-switch' : ''}" data-model="${M.id}" data-weights="${v}" ${canSwitch ? '' : 'disabled'} title="Switch to ${name}">${ablit ? WARN + '<span class="sr-only">Warning: </span>' : ''}<span class="model-switch-label">Switch to ${name}</span></button>`;
-      return `<div class="model-card${active ? ' is-active' : ''}">${many ? `<span class="model-family">${esc(M.name || M.id)}</span>` : ''}<div class="model-title"><span class="model-selector" aria-hidden="true"></span><span class="model-name" title="${name}">${many ? NAMES[v] : name}</span><span class="activity-badge">${active ? 'Active' : serving ? STATE[s.state] || s.state : 'Standby'}</span></div>
+        : `<button type="button" class="model-switch ${ablit ? 'warning-switch' : ''}" data-model="${M.id}" data-weights="${v}" ${canSwitch ? '' : 'disabled'} title="Switch to ${name}">${ablit ? SKULL + '<span class="sr-only">Warning, modified weights: </span>' : ''}<span class="model-switch-label">Switch to ${name}</span></button>`;
+      return `<div class="model-card${active ? ' is-active' : ''}${ablit ? ' is-ablit' : ''}">${many ? `<span class="model-family">${esc(M.name || M.id)}</span>` : ''}<div class="model-title"><span class="model-selector" aria-hidden="true"></span><span class="model-name" title="${name}">${many ? NAMES[v] : name}${ablit ? SKULL.replace('class="skull"', 'class="skull skull-name"') : ''}</span><span class="activity-badge">${active ? 'Active' : serving ? STATE[s.state] || s.state : 'Standby'}</span></div>
         <span class="model-readiness">${ready ? `<span class="ready-word">Ready</span> on ${allSparks()}` : '<span class="notready-word">Not ready</span> · weights incomplete'}</span>${action}</div>`;
     })).join('');
     $('menu-drop').disabled = s.switching || !(s.connections || []).length;
@@ -468,7 +474,7 @@
     const ok = await confirmDialog({ eyebrow: ablit ? 'Warning · model change' : 'Model change', tone: ablit ? 'warning' : '', kind: ablit ? 'warning' : 'primary',
       title: `Switch to ${name}?`, confirm: `Switch to ${name}`,
       description: `The model stops for ${DOWNTIME[model] || DOWNTIME.glm} while ${other ? MODEL_NAMES[model] || model : 'the other weights'} load${other ? 's' : ''} on ${allSparks()}; clients get connection errors meanwhile. ${other ? 'Every model answers at the same address and to the same model names, so the agents keep working; they get a different model.' : 'Both profiles answer to the same name, so nothing else changes.'} If the new one fails to start, it goes back by itself.`,
-      body: (ablit ? `<div class="model-warning-note">${WARN}<p><strong>Ablit is the modified weights.</strong> Make sure that is what you want serving before confirming.</p></div>` : '')
+      body: (ablit ? `<div class="model-warning-note">${SKULL}<p><strong>Ablit is the modified weights.</strong> Make sure that is what you want serving before confirming.</p></div>` : '')
         + ($('force').checked ? '<div class="detail-note"><strong>Running requests will be cut off</strong> (the box under the profiles is ticked).</div>' : '<div class="detail-note">If requests are running the switch refuses; tick the box under the profiles to cut them off.</div>') });
     if (!ok) return;
     const j = await post('/api/switch', { model, target, force: $('force').checked });

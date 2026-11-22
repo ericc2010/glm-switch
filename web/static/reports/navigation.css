@@ -5,5 +5,5 @@
 .main-nav a[aria-current=page]{color:var(--accent)}
 .main-nav a[aria-current=page]::after{content:"";position:absolute;bottom:-1px;left:0;right:0;height:2px;background:var(--accent)}
 .main-nav svg{width:16px;height:16px;stroke-width:1.5}
-.main-nav .nav-caption{margin-left:auto;font:9px var(--font-mono);color:var(--text-muted);letter-spacing:1px;text-transform:uppercase}
+.main-nav .nav-caption{margin-left:auto;font:11.5px var(--font-mono);color:var(--text-muted);letter-spacing:1px;text-transform:uppercase}
 @media(max-width:680px){.main-nav{padding:0 16px;gap:24px}.main-nav .nav-caption{display:none}}

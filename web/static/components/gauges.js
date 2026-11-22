@@ -120,13 +120,13 @@
     }
     for (var j = 0; j <= 4; j++) {
       var position = point(210, 189, 132, START + SWEEP * j / 4);
-      svg += text(position[0], position[1] + 5, tick(max * j / 4), 13, C.muted, ' style="paint-order:stroke;stroke:var(--surface, #151B21);stroke-width:3px;stroke-linejoin:round"');
+      svg += text(position[0], position[1] + 5, tick(max * j / 4), 15, C.muted, ' style="paint-order:stroke;stroke:var(--surface, #151B21);stroke-width:3px;stroke-linejoin:round"');
     }
-    svg += text(210, 133, label, 13, C.muted, ' letter-spacing="1.8"');
+    svg += text(210, 133, label, 15, C.muted, ' letter-spacing="1.8"');
     svg += '<text class="dyno-gauge__reading" x="210" y="213" text-anchor="middle" fill="' + C.text + '" font-family="' + C.display + '" font-weight="600" font-size="' + (available && reading(value).length > 6 ? 49 : 76) + '" style="font-variant-numeric:tabular-nums">' + (available ? escape(reading(value)) : '—') + '</text>';
-    svg += text(210, 243, unit, 14, C.muted, ' letter-spacing="1.5"');
-    svg += text(210, 320, peak === null ? 'RECORDED PEAK —' : 'RECORDED PEAK ' + reading(peak), 11, C.muted, ' letter-spacing="0.8"');
-    if (!available) svg += text(210, 342, 'NO CURRENT DATA', 10, C.muted, ' letter-spacing="1.3"');
+    svg += text(210, 243, unit, 15, C.muted, ' letter-spacing="1.5"');
+    svg += text(210, 320, peak === null ? 'RECORDED PEAK —' : 'RECORDED PEAK ' + reading(peak), 13, C.muted, ' letter-spacing="0.8"');
+    if (!available) svg += text(210, 342, 'NO CURRENT DATA', 12, C.muted, ' letter-spacing="1.3"');
     svg += '</g></svg>';
     return svg;
   }
@@ -147,11 +147,11 @@
       var a = START + SWEEP * i / 4;
       svg += line(point(120, 111, 95, a), point(120, 111, 99, a), C.muted, 1);
       var p = point(120, 111, 71, a);
-      svg += text(p[0], p[1] + 3.5, String(i * 25), 9, C.muted);
+      svg += text(p[0], p[1] + 3.5, String(i * 25), 11, C.muted);
     }
     svg += '<text class="dyno-gauge__reading" x="120" y="120" text-anchor="middle" fill="' + C.text + '" font-family="' + C.display + '" font-weight="600" font-size="48" style="font-variant-numeric:tabular-nums">' + (available ? escape(percentReading(value)) + '<tspan font-size="25">%</tspan>' : '—') + '</text>';
-    svg += text(120, 143, label, 11, C.muted, ' letter-spacing="1.1"');
-    if (!available) svg += text(120, 192, 'NO CURRENT DATA', 9, C.muted, ' letter-spacing="1"');
+    svg += text(120, 143, label, 13, C.muted, ' letter-spacing="1.1"');
+    if (!available) svg += text(120, 192, 'NO CURRENT DATA', 11, C.muted, ' letter-spacing="1"');
     svg += '</g></svg>';
     return svg;
   }
