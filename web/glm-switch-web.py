@@ -127,6 +127,12 @@ MIME = {".css": "text/css", ".js": "application/javascript", ".svg": "image/svg+
         ".txt": "text/plain; charset=utf-8", ".md": "text/plain; charset=utf-8", ".json": "application/json", ".png": "image/png"}
 _since = {"state": None, "t": None}
 _orphan = {"n": 0, "since": None}  # requests held with no connection to drop, and since when (reported once it persists)
+# Clients that send many short requests (a cached 200k prompt can be answered in 2 s, each on a new connection) are
+# often between requests when the connection scan runs, so the list blinked empty while the meters showed work.
+# Each client address is remembered for RECENT_S after it was last seen, and listed as "recent" while it has no open
+# connection. Display only: Drop and the unmatched-request count still use the live connections.
+RECENT_S = 30
+_seen = {}  # client ip -> {"client", "peer", "t"} (time last seen with an open connection)
 _cable = {"t": None, "bytes": None, "slow_since": None}
 _wake = threading.Event()  # set when the cached state is stale: the sampler re-reads at once
 _diag = {"running": False, "file": None, "error": None, "finished": None}
@@ -293,6 +299,21 @@ def connections():
                         "bytes_sent": max(0, int(f[3])), "stuck": f[1] == "waiting" and int(f[2]) >= STUCK_S})
     order = {"waiting": 0, "gone": 1, "paused": 2, "streaming": 3, "idle": 4}
     return sorted(out, key=lambda c: (order.get(c["state"], 5), -c["seconds"]))
+
+
+def recent_clients(conns, now):
+    """Clients seen within RECENT_S that have no open connection now: [{"client", "peer", "last_seen_s"}], newest
+    first. Updates _seen from conns (idle connections, like a health poller, count as seen too)."""
+    live = set()
+    for c in conns:
+        ip = c["peer"].rsplit(":", 1)[0]
+        live.add(ip)
+        _seen[ip] = {"client": c["client"], "peer": c["peer"], "t": now}
+    for ip in [ip for ip, v in _seen.items() if now - v["t"] > RECENT_S]:
+        del _seen[ip]
+    out = [{"client": v["client"], "peer": v["peer"], "last_seen_s": int(now - v["t"])}
+           for ip, v in _seen.items() if ip not in live]
+    return sorted(out, key=lambda r: r["last_seen_s"])
 
 
 def cable_sample(now):
@@ -537,6 +558,7 @@ def sample_forever():
                 nodes_t = now
                 HIST.node_sample(time.time(), nodes)
             conns = connections() if svc == "active" or (h and h.get("ok")) else []
+            recent = recent_clients(conns, now)
             # requests the server holds beyond the connections that could hold one (the client hung up, or it was sent
             # from the head). The count is read before and after the connection scan and the smaller taken, so a request
             # that finished in between is not an orphan; and it is reported only once it has lasted two readings.
@@ -563,7 +585,7 @@ def sample_forever():
                 "totals": {k: _totals[k] for k in TOTALS_SHOWN},
                 "rates": {"list": RATES, "default": RATE_DEFAULT},
                 "nodes": nodes, "download": downloads(), "updated": int(now), "error": None,
-                "connections": conns, "stuck_after_s": STUCK_S,
+                "connections": conns, "recent_clients": recent, "recent_s": RECENT_S, "stuck_after_s": STUCK_S,
                 "unmatched_requests": unmatched,
                 "unmatched_for_s": int(now - _orphan["since"]) if unmatched else 0,
             })

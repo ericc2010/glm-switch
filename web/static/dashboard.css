@@ -160,6 +160,7 @@ a { color: var(--accent); }
 .request-list { display: flex; flex-direction: column; gap: 8px; }
 .request-card { padding: 9px 11px 10px; border-radius: 6px; border: 1px solid var(--border); background: color-mix(in srgb, var(--surface-alt) 30%, var(--surface)); }
 .request-card.is-stuck { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); }
+.request-card.is-recent { border-style: dashed; opacity: .72; }
 .request-summary { display: flex; align-items: center; gap: 9px; }
 .request-icon { width: 31px; height: 32px; padding: 7px; color: var(--text-muted); border-radius: 4px; background: var(--surface-alt); flex: none; }
 .request-identity { flex: 1; min-width: 0; }

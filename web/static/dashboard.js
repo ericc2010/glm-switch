@@ -206,10 +206,13 @@
 
   const RSTATE = { streaming: ['Streaming', 'success'], waiting: ['Waiting for reply', 'warning'], paused: ['Reply paused', 'warning'], gone: ['Client gone', 'warning'], idle: ['Idle', 'muted'] };
   function renderRequests(s) {
-    const C = s.connections || [];
+    const C = s.connections || [], R = s.recent_clients || [];
     const held = C.filter(c => c.state !== 'idle').length;
-    $('request-count').textContent = C.length ? `(${held} active · ${C.length} connected)` : '';
-    $('request-list').innerHTML = C.length ? C.map(c => {
+    $('request-count').textContent = C.length || R.length ? `(${held} active · ${C.length} connected${R.length ? ` · ${R.length} recent` : ''})` : '';
+    // A client between two short requests has no open connection: list it for a while, without a Drop button.
+    const recent = R.map(r => `<div class="request-card is-recent"><div class="request-summary">${FILE}<div class="request-identity"><strong class="request-name" title="${esc(r.client)}">${esc(r.client)}</strong><span class="request-subtitle">${esc(r.peer)}</span></div><span class="request-chip tone-muted"><span class="status-dot" aria-hidden="true"></span>Between requests</span></div>
+        <dl class="request-metrics"><div><dt>Last seen</dt><dd>${dur(r.last_seen_s)} ago</dd></div><div><dt>Connection</dt><dd>closed</dd></div></dl></div>`).join('');
+    $('request-list').innerHTML = C.length || R.length ? C.map(c => {
       let [label, tone] = RSTATE[c.state] || [c.state, 'muted'];
       if (c.note === 'loading') label += ' · prompt loading';
       else if (c.note === 'stalled') { label += ' · engine stalled'; tone = 'danger'; }
@@ -217,7 +220,7 @@
       return `<div class="request-card${c.stuck ? ' is-stuck' : ''}"><div class="request-summary">${FILE}<div class="request-identity"><strong class="request-name" title="${esc(c.client)}">${esc(c.client)}</strong><span class="request-subtitle">${esc(c.peer)}</span></div><span class="request-chip tone-${tone}"><span class="status-dot" aria-hidden="true"></span>${esc(label)}</span></div>
         <dl class="request-metrics"><div><dt>Since request</dt><dd>${c.state === 'idle' ? '—' : dur(c.seconds)}</dd></div><div><dt>Sent to it</dt><dd>${num(c.bytes_sent)} B</dd></div>
         <div class="act"><button class="drop-button" type="button" data-peer="${esc(c.peer)}" ${s.switching ? 'disabled' : ''}>Drop</button></div></dl></div>`;
-    }).join('') : '<div class="request-empty"><strong>No clients connected</strong><p>Requests appear here the moment a client connects; each one can be dropped on its own.</p></div>';
+    }).join('') + recent : '<div class="request-empty"><strong>No clients connected</strong><p>Requests appear here the moment a client connects; each one can be dropped on its own. A client stays listed for ' + (s.recent_s || 30) + ' s after its last request.</p></div>';
     const U = s.unmatched_requests || 0;
     $('unmatched-strip').hidden = !U;
     $('unmatched-text').innerHTML = `<strong>${U} request(s) running with no connection listed for ${dur(s.unmatched_for_s)}</strong> — the client hung up, or it was sent from the head itself. Drop all cannot reach it; if it never ends, restart the model.`;
@@ -420,7 +423,7 @@
   }
   function showRequestHelp() {
     openDialog({ eyebrow: 'Requests', title: 'What the states mean', description: 'Every client connection to the model server, from the kernel\'s TCP counters.',
-      body: '<div class="detail-note"><strong>Streaming:</strong> reply bytes are flowing to the client.</div><div class="detail-note"><strong>Waiting for reply:</strong> nothing but headers sent yet — the prompt is being read (<em>prompt loading</em>, about 2.5k tokens/s on three Sparks, so a 300k-token prompt takes about two minutes), it is queued, or it is a non-streaming request still being answered. <em>Engine stalled</em> means nothing has moved over the cables for 30 s with work held.</div><div class="detail-note"><strong>Reply paused:</strong> a reply of over 4 KB that has not moved for 3 s. The server closes a chat connection when its reply ends, so an open one is still being answered; a pause while another prompt loads is normal.</div><div class="detail-note"><strong>Client gone:</strong> the client hung up but its request still holds a lane.</div><div class="detail-note"><strong>Idle:</strong> a connection with no request on it, like a health poller.</div><div class="detail-note"><strong>Drop</strong> closes that connection from the head; the server cancels its request within seconds and the others keep going. The client sees an error and may send it again.</div>' });
+      body: '<div class="detail-note"><strong>Streaming:</strong> reply bytes are flowing to the client.</div><div class="detail-note"><strong>Waiting for reply:</strong> nothing but headers sent yet — the prompt is being read (<em>prompt loading</em>, about 2.5k tokens/s on three Sparks, so a 300k-token prompt takes about two minutes), it is queued, or it is a non-streaming request still being answered. <em>Engine stalled</em> means nothing has moved over the cables for 30 s with work held.</div><div class="detail-note"><strong>Reply paused:</strong> a reply of over 4 KB that has not moved for 3 s. The server closes a chat connection when its reply ends, so an open one is still being answered; a pause while another prompt loads is normal.</div><div class="detail-note"><strong>Client gone:</strong> the client hung up but its request still holds a lane.</div><div class="detail-note"><strong>Idle:</strong> a connection with no request on it, like a health poller.</div><div class="detail-note"><strong>Between requests</strong> (dashed): a client seen in the last 30 s with no connection open right now. Clients that send short requests (a cached prompt can be answered in seconds, each on a new connection) are often between two of them when the list is read, every 5 s; the meters, read every second, still show their work. Nothing to drop.</div><div class="detail-note"><strong>Drop</strong> closes that connection from the head; the server cancels its request within seconds and the others keep going. The client sees an error and may send it again.</div>' });
   }
 
   async function resetPeak() {
