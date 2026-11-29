@@ -31,6 +31,14 @@ class ParseRoom(unittest.TestCase):
     def test_entity_degree_and_no_celsius(self):
         self.assertEqual(web.parse_room("<p>68&deg;F</p><p>41.5 % RH</p>"), {"temp_f": 68.0, "temp_c": 20.0, "humidity": 41.5})
 
+    def test_json_api(self):
+        self.assertEqual(web.parse_room('{"temp_c":22.99,"temp_f":73.38,"humidity":34.87}'),
+                         {"temp_f": 73.38, "temp_c": 22.99, "humidity": 34.87})
+        self.assertEqual(web.parse_room('{"temp_c":20,"humidity":40}'), {"temp_f": 68.0, "temp_c": 20.0, "humidity": 40.0})
+        self.assertIsNone(web.parse_room('{"temp_f":73.4}'))
+        self.assertIsNone(web.parse_room('{"temp_f":"n/a","humidity":40}'))
+        self.assertIsNone(web.parse_room('{"temp_f":73.4,"humidity":140}'))
+
     def test_missing_or_absurd_values(self):
         self.assertIsNone(web.parse_room("<p>73.6°F</p>"))
         self.assertIsNone(web.parse_room("<html>sensor error</html>"))

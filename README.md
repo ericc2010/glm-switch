@@ -110,13 +110,15 @@ shows a timer strip with the step it is on; a stalled engine shows a red strip. 
 (remembered per browser). Everything is served by the head itself, fonts included, so it works with no internet.
 `/classic` is the previous plain page on the same data.
 
-**Room climate (optional).** Set `ROOM_URL` to a temperature and humidity sensor's web page and the head reads it every
-10 s. The page must show the values as text, such as `73.6°F` and `36% humidity` (a `°C` figure is used when there is
-one); no JSON API is needed. The panel shows both on scales with a green zone between amber and red bands, the hour's
+**Room climate (optional).** Set `ROOM_URL` to a temperature and humidity sensor and the head reads it every 10 s:
+either a JSON API (`{"temp_f": 73.38, "temp_c": 22.99, "humidity": 34.87}`; `temp_c` alone is converted) or a web page
+that shows the values as text, such as `73.6°F` and `36% humidity`. The panel shows both on scales with a green zone between amber and red bands, the hour's
 low to high, and a trend line over the green zone. Set the zones with `ROOM_TEMP_GREEN_F`, `ROOM_TEMP_WARN_F`,
 `ROOM_RH_GREEN` and `ROOM_RH_WARN` ("low high", °F and % relative humidity). The defaults suit a DGX Spark: NVIDIA
 rates it for 41-86 °F (5-30 °C) and 10-90 % humidity, non-condensing, so those are the red lines (`_WARN`), and green
-is 50-80 °F and 20-80 %. A reading older than 60 s shows as stale. The hour of readings is kept in memory, so it restarts with the page.
+is 50-80 °F and 20-80 %. A reading older than 60 s shows as stale. The readings are also recorded for Reports (31 days): a Room climate section
+with temperature and humidity charts over the green zone, the hour's or month's means and peaks, the share of time in
+the green zone, and room rows in View data and the CSV.
 
 ## How often it looks
 

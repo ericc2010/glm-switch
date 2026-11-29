@@ -9,7 +9,8 @@ second (the meters are means over the last few seconds), a slow one does the res
   GET  /api/status   state, live numbers, all-time totals, the API price list, each Spark, downloads, the last switch's log (JSON, for other tools too)
   GET  /api/history  the last 10 minutes of tokens/s and cable MB/s, one sample a second, and the last hour of room readings
   GET  /reports      the Reports page: usage, throughput and GPU history over 1 h to 30 days (web/history.py)
-  GET  /api/reports?range=1h|6h|24h|7d|30d   that history as JSON (one-minute aggregates rolled up into buckets)
+  GET  /api/reports?range=1h|6h|24h|7d|30d   that history as JSON (one-minute aggregates rolled up into buckets),
+                     with the room's temperature and humidity when ROOM_URL is set
   POST /api/switch   {"target": "normal" | "ablit", "force": false}
   POST /api/restart  {"force": false}      restart the model on the weights it serves now
   POST /api/drop     {"peer": "ip:port" | "all"}   close a client's connection; the server cancels its request
@@ -316,7 +317,8 @@ def recent_clients(conns, now):
     return sorted(out, key=lambda r: r["last_seen_s"])
 
 
-# The room the Sparks stand in: a temperature and humidity sensor whose only interface is a small HTML page
+# The room the Sparks stand in: a temperature and humidity sensor. ROOM_URL is its JSON API
+# ({"temp_f": 73.38, "temp_c": 22.99, "humidity": 34.87}) or, for a sensor without one, its HTML page
 # ("73.6°F", "36% humidity", "23.1°C"). ROOM_URL empty: no room panel. The zones are °F and % relative humidity.
 # Defaults: NVIDIA's DGX Spark limits are the amber band's edges (operating 5-30 °C = 41-86 °F, 10-90 % RH
 # non-condensing, docs.nvidia.com/dgx/dgx-spark/hardware.html); green keeps a margin inside them.
@@ -340,17 +342,35 @@ _room = {"reading": None, "t": 0.0, "error": None, "tries": 0}
 _room_hist = deque(maxlen=ROOM_HOUR_S // ROOM_EVERY_S + 2)  # (time, °F, % RH), one per good reading
 
 
-def parse_room(html):
-    """{"temp_f", "temp_c", "humidity"} from the sensor's page, or None when the page does not carry both numbers."""
+def _room_values(tf, tc, rh):
+    tf, rh = float(tf), float(rh)
+    if not (-40 <= tf <= 150 and 0 <= rh <= 100):
+        return None
+    return {"temp_f": round(tf, 2), "temp_c": round(float(tc), 2) if tc is not None else round((tf - 32) / 1.8, 2),
+            "humidity": round(rh, 2)}
+
+
+def parse_room(text):
+    """{"temp_f", "temp_c", "humidity"} from the sensor's JSON API or its HTML page, or None when both numbers are not there."""
+    try:
+        d = json.loads(text)
+    except ValueError:
+        d = None
+    if isinstance(d, dict):
+        try:
+            tf = d.get("temp_f")
+            if tf is None and d.get("temp_c") is not None:
+                tf = float(d["temp_c"]) * 1.8 + 32
+            return None if tf is None or d.get("humidity") is None else _room_values(tf, d.get("temp_c"), d["humidity"])
+        except (TypeError, ValueError):
+            return None
+    html = text
     f = re.search(r"(-?\d+(?:\.\d+)?)\s*(?:°|&deg;|&#176;)\s*F", html)
     h = re.search(r"(\d+(?:\.\d+)?)\s*%\s*(?:RH|humidity)", html, re.I)
     if not f or not h:
         return None
     c = re.search(r"(-?\d+(?:\.\d+)?)\s*(?:°|&deg;|&#176;)\s*C", html)
-    tf, rh = float(f.group(1)), float(h.group(1))
-    if not (-40 <= tf <= 150 and 0 <= rh <= 100):
-        return None
-    return {"temp_f": tf, "temp_c": float(c.group(1)) if c else round((tf - 32) / 1.8, 1), "humidity": rh}
+    return _room_values(f.group(1), c.group(1) if c else None, h.group(1))
 
 
 def zone(v, z):
@@ -385,10 +405,12 @@ def sample_room_forever():
                 with urllib.request.urlopen(ROOM_URL, timeout=4) as resp:
                     r = parse_room(resp.read(20000).decode("utf-8", "replace"))
                 if r is None:
-                    raise ValueError("the sensor page has no temperature and humidity on it")
+                    raise ValueError("the sensor's answer has no temperature and humidity in it")
                 now = time.time()
                 _room.update(reading=r, t=now, error=None)
                 _room_hist.append((int(now), r["temp_f"], r["humidity"]))
+                HIST.room_sample(now, r["temp_f"], r["humidity"], zone(r["temp_f"], ROOM_ZONES["temp_f"]) == "green",
+                                 zone(r["humidity"], ROOM_ZONES["rh"]) == "green")
                 break
             except Exception as e:  # keep the last good reading; the page marks it stale after ROOM_STALE_S
                 _room["error"] = str(e) or e.__class__.__name__
@@ -802,7 +824,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = HIST.report(key)
             except Exception as e:  # an error, never an empty or made-up report
                 return self._send(500, json.dumps({"error": "history unavailable: %s" % e}))
-            out = {"report": body, "collecting_since": HIST.first_minute(), "collector_error": HIST.error}
+            out = {"report": body, "collecting_since": HIST.first_minute(), "collector_error": HIST.error,
+                   "room_zones": ROOM_ZONES if ROOM_URL else None}
             self._send(200, json.dumps(out, separators=(",", ":")), public=True)
         elif path == "/api/status":
             self._send(200, json.dumps(status()), public=True)

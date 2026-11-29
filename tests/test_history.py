@@ -47,6 +47,7 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual([s["node_id"] for s in rep["node_series"]], [n["id"] for n in rep["nodes"]])
         points = [(p, ("throughput",), history.COUNTS) for p in rep["cluster"]]
         points += [(p, ("gpu_pct", "temp_c"), ()) for s in rep["node_series"] for p in s["points"]]
+        points += [(p, history.ROOM_METRICS, ()) for p in rep.get("room", [])]
         for s in rep["node_series"]:
             self.assertEqual([p["t"] for p in s["points"]], grid)
         for p, gauges, counts in points:
@@ -150,6 +151,28 @@ class HistoryTest(unittest.TestCase):
             totals[key] = self.total(rep, "generated_tokens")
         self.assertEqual({totals[k] for k in ("6h", "24h", "7d", "30d")}, {3 * 3600 * 7})
         self.assertEqual(totals["1h"], (59 * 60 + 1) * 7)  # [now - 60 min, now): the feed's last hour and one second
+
+    def test_room_readings_and_time_in_green(self):
+        # readings 10 s apart from T0+0 to T0+110; the last one is held to the 30 s cap at flush
+        for i in range(12):
+            green = i < 9  # the last three readings (T0+90..110) are outside the green zone
+            self.h.room_sample(T0 + i * 10, 74.0 if green else 82.0, 40.0, green, True)
+        self.h.room_sample(T0 + 300, 73.0, 41.0, True, True)  # after a 190 s gap: the gap stays uncovered
+        self.h.flush(now=T0 + 1000, everything=True)
+        rep = self.h.report("1h", now=T0 + 600)
+        self.check_invariants(rep)
+        i = next(i for i, p in enumerate(rep["room"]) if p["t"] == history.iso(T0))
+        m0, m1 = rep["room"][i], rep["room"][i + 1]
+        self.assertEqual(m0["temp_f"]["coverage_s"], 60)
+        self.assertEqual(m0["temp_green"]["mean"], 100)
+        self.assertEqual(m1["temp_f"]["coverage_s"], 60)  # 60..90 green, 90..120 out
+        self.assertEqual((m1["temp_f"]["min"], m1["temp_f"]["max"]), (74.0, 82.0))
+        self.assertAlmostEqual(m1["temp_green"]["mean"], 30 / 60 * 100, places=1)
+        m2 = rep["room"][i + 2]
+        self.assertEqual((m2["temp_f"]["coverage_s"], m2["temp_green"]["mean"]), (20, 0))  # the T0+110 reading held to the 30 s cap
+        self.assertEqual(rep["room"][i + 3]["temp_f"]["coverage_s"], 0)  # the gap stays a gap
+        self.assertEqual(rep["room"][i + 5]["humidity"]["mean"], 41.0)
+        self.assertEqual([p["t"] for p in rep["room"]], [p["t"] for p in rep["cluster"]])
 
     def test_retention_and_bad_range(self):
         self.feed(T0, 10, comp_per_s=1)

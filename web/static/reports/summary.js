@@ -75,5 +75,5 @@
       avgGpuPct: gpuCoverage ? gpuWeighted / gpuCoverage : null, maxTempC: maxTemp, maxTempNodeId: maxTempNode, maxTempAt: maxTempAt,
       coverage: coverage, missingSeconds: totalSeconds * (1 - leastCoverage / 100), totalSeconds: totalSeconds, nodes: table};
   }
-  root.DynoSummary = Object.freeze({summarize: summarize, ranges: ranges});
+  root.DynoSummary = Object.freeze({summarize: summarize, ranges: ranges, gaugeSummary: gaugeSummary, percentage: percentage});
 }(window));

@@ -19,3 +19,21 @@
 /* glm-switch: the live dashboard.css has no skip-link rule; show it only when focused */
 .skip-link{position:absolute;left:12px;top:-60px;z-index:50;padding:10px 14px;border-radius:8px;background:var(--surface);color:var(--text);border:1px solid var(--accent)}
 .skip-link:focus{top:12px}
+
+/* room climate: the room sensor's history, with the green zone shaded behind it */
+.chart-band{fill:var(--success);fill-opacity:.09}.chart-band-edge{stroke:var(--success);stroke-width:1;stroke-dasharray:4 4;opacity:.55;vector-effect:non-scaling-stroke}
+.legend-band{display:inline-block;margin-left:8px;width:14px;height:9px;background:color-mix(in srgb,var(--success) 14%,transparent);border:1px dashed color-mix(in srgb,var(--success) 60%,transparent);border-radius:2px}
+.room-reports{margin-top:16px;border:1px solid var(--border);border-radius:9px;background:color-mix(in srgb,var(--surface-alt) 22%,var(--surface));padding:0 16px 16px}
+.room-reports-heading{padding:17px 4px 14px;display:flex;align-items:center;justify-content:space-between;gap:20px}
+.room-reports-heading h2{font-size:21px;text-transform:uppercase;letter-spacing:1px;font-weight:600}
+.room-reports-heading p{color:var(--text-muted);font-size:13px;margin-top:4px}
+.room-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.room-kpi{border:1px solid var(--border);border-radius:7px;background:var(--surface);padding:13px 15px 12px;min-width:0}
+.room-kpi span{display:block;font:11.5px var(--font-mono);text-transform:uppercase;letter-spacing:.8px;color:var(--text-muted)}
+.room-kpi strong{display:block;font:500 27px var(--font-mono);letter-spacing:-.8px;margin-top:5px;white-space:nowrap}
+.room-kpi strong small{font-size:16px;color:var(--text-muted);margin-left:2px;letter-spacing:-.2px}
+.room-kpi em{display:block;font-style:normal;font-size:12px;color:var(--text-muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.room-kpi .tone-success{color:var(--success)}.room-kpi .tone-warning{color:var(--warning)}.room-kpi .tone-danger{color:var(--danger)}
+.room-chart-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:900px){.room-chart-grid{grid-template-columns:1fr}.room-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.room-reports{padding:0 10px 10px}.room-reports-heading{padding:14px 2px 12px}.room-reports-heading h2{font-size:18px}.room-kpis{gap:8px}.room-kpi{padding:11px 12px 10px}.room-kpi strong{font-size:22px}}

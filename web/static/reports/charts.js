@@ -61,6 +61,15 @@
       grid.appendChild(svgEl('text',{x:x,y:height-8,'text-anchor':i===0?'start':i===ticks?'end':'middle',class:'chart-axis'},label));
     }
     svg.appendChild(grid);
+    if (spec.band && finite(spec.band.from) && finite(spec.band.to)) {  // a zone (the room's green zone) behind the data
+      var bandLo = Math.max(min, spec.band.from), bandHi = Math.min(max, spec.band.to);
+      if (bandHi > bandLo) {
+        var band = svgEl('g',{'aria-hidden':'true'});
+        band.appendChild(svgEl('rect',{x:margin.left,y:yAt(bandHi),width:plotWidth,height:yAt(bandLo)-yAt(bandHi),class:'chart-band'}));
+        [spec.band.from, spec.band.to].forEach(function (v) { if (v > min && v < max) band.appendChild(svgEl('line',{x1:margin.left,x2:width-margin.right,y1:yAt(v),y2:yAt(v),class:'chart-band-edge'})); });
+        svg.appendChild(band);
+      }
+    }
     spec.series.forEach(function (series) {
       var color = series.color || 'var(--accent)';
       if (spec.kind === 'bar') {

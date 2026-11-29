@@ -8,13 +8,13 @@
 <link rel="icon" href="/static/brand/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/styles/fonts.css">
 <link rel="stylesheet" href="/static/styles/tokens.css">
-<link rel="stylesheet" href="/static/dashboard.css?v=reports4">
-<link rel="stylesheet" href="/static/reports/navigation.css?v=reports4">
-<link rel="stylesheet" href="/static/reports/reports.css?v=reports4">
+<link rel="stylesheet" href="/static/dashboard.css?v=reports5">
+<link rel="stylesheet" href="/static/reports/navigation.css?v=reports5">
+<link rel="stylesheet" href="/static/reports/reports.css?v=reports5">
 <script>try { var t = localStorage.getItem("dyno-theme"); if (t) document.documentElement.setAttribute("data-theme", t); } catch (e) {}</script>
-<script defer src="/static/reports/summary.js?v=reports4"></script>
-<script defer src="/static/reports/charts.js?v=reports4"></script>
-<script defer src="/static/reports/reports.js?v=reports4"></script>
+<script defer src="/static/reports/summary.js?v=reports5"></script>
+<script defer src="/static/reports/charts.js?v=reports5"></script>
+<script defer src="/static/reports/reports.js?v=reports5"></script>
 </head>
 <body class="reports-page">
 <a class="skip-link" href="#reports">Skip to reports</a>
@@ -36,7 +36,7 @@
   <span class="nav-caption">Spark cluster / performance console</span>
 </nav>
   <main id="reports" class="reports" tabindex="-1">
-    <div class="report-heading"><div><div class="title-line"><h1>Reports</h1><span class="illustrative-badge recorded-badge">Recorded history</span></div><p>Usage, throughput and GPU thermals, recorded by this page once a second (GPUs about every 20 s).</p></div>
+    <div class="report-heading"><div><div class="title-line"><h1>Reports</h1><span class="illustrative-badge recorded-badge">Recorded history</span></div><p>Usage, throughput, GPU thermals and the room's climate, recorded by this page once a second (GPUs about every 20 s, the room every 10 s).</p></div>
       <div class="report-actions"><button class="button secondary-button" id="open-data"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M2 8h16M7 3v14M12 8v9M2 12h16"/></svg>View data</button><button class="button export-button" id="export-csv"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 12v5h14v-5"/></svg>Export CSV</button></div>
     </div>
     <section class="report-controls" aria-label="Report filters">
@@ -57,6 +57,14 @@
       <article class="chart-panel" aria-labelledby="temperature-heading"><div class="chart-heading"><div><h2 id="temperature-heading">GPU temperature</h2><p id="temperature-summary">—</p></div><span class="metric-unit">°C</span></div><div class="chart-stage" id="temperature-chart"></div><div class="chart-footer node-legend" id="temperature-legend"></div></article>
       <article class="chart-panel" aria-labelledby="utilization-heading"><div class="chart-heading"><div><h2 id="utilization-heading">GPU utilization</h2><p id="utilization-summary">—</p></div><span class="metric-unit">%</span></div><div class="chart-stage" id="gpu-chart"></div><div class="chart-footer node-legend" id="utilization-legend"></div></article>
       <article class="chart-panel" aria-labelledby="volume-heading"><div class="chart-heading"><div><h2 id="volume-heading">Generated-token volume</h2><p id="volume-summary">—</p></div><span class="scope-badge">Cluster-wide</span></div><div class="chart-stage" id="volume-chart"></div><div class="chart-footer"><span class="chart-legend"><i class="legend-bar"></i>Observed tokens</span><span id="volume-coverage">—</span></div></article>
+    </section>
+    <section class="room-reports" id="room-reports" aria-labelledby="room-reports-heading" hidden>
+      <div class="room-reports-heading"><div><h2 id="room-reports-heading">Room climate</h2><p id="room-reports-caption">The sensor in the Spark room, read every 10 s.</p></div><span class="scope-badge">Room</span></div>
+      <div class="room-kpis" id="room-kpis"></div>
+      <div class="chart-grid room-chart-grid">
+        <article class="chart-panel" aria-labelledby="room-temp-heading"><div class="chart-heading"><div><h2 id="room-temp-heading">Room temperature</h2><p id="room-temp-summary">—</p></div><span class="metric-unit">°F</span></div><div class="chart-stage" id="room-temp-chart"></div><div class="chart-footer"><span class="chart-legend"><i class="legend-line accent-line"></i>Mean <i class="legend-envelope"></i>Min–max <i class="legend-band"></i><span id="room-temp-band">Green zone</span></span><span id="room-temp-coverage">—</span></div></article>
+        <article class="chart-panel" aria-labelledby="room-rh-heading"><div class="chart-heading"><div><h2 id="room-rh-heading">Room humidity</h2><p id="room-rh-summary">—</p></div><span class="metric-unit">% RH</span></div><div class="chart-stage" id="room-rh-chart"></div><div class="chart-footer"><span class="chart-legend"><i class="legend-line accent-line"></i>Mean <i class="legend-envelope"></i>Min–max <i class="legend-band"></i><span id="room-rh-band">Green zone</span></span><span id="room-rh-coverage">—</span></div></article>
+      </div>
     </section>
     <div class="chart-guidance"><span>Hover or tap to inspect. Focus a chart and use ← → to step through time.</span><span>Gaps indicate missing observations.</span></div>
     <section class="node-summary-panel" aria-labelledby="node-summary-heading"><div class="node-summary-heading"><div><h2 id="node-summary-heading">Node summary</h2><p id="node-summary-caption">Selected time range</p></div><span class="table-hint">Time-weighted means · observed peaks</span></div><div class="node-table-wrap"><table class="node-table"><caption class="sr-only">GPU and temperature summaries for all nodes in the selected time range.</caption><thead><tr><th scope="col">Compute node</th><th scope="col">Mean GPU</th><th scope="col">Peak GPU</th><th scope="col">Mean temp</th><th scope="col">Max temp</th><th scope="col">Coverage</th></tr></thead><tbody id="node-summary-body"></tbody></table></div></section>

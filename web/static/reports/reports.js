@@ -45,13 +45,13 @@
       return r.json().then(function (body) { if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status)); return body; });
     }).then(function (body) {
       if (mine !== seq) return;  // a newer range was asked for meanwhile
-      response = body.report; meta = {since: body.collecting_since, error: body.collector_error};
+      response = body.report; meta = {since: body.collecting_since, error: body.collector_error, zones: body.room_zones || null};
       if (nodeId !== 'all' && !response.nodes.some(function (n) { return n.id === nodeId; })) nodeId = 'all';
       syncNodeOptions(); state = 'populated'; render(quiet);
     }).catch(function (err) {
       if (mine !== seq) return;
       if (quiet && response) { refreshTimer = setTimeout(function () { fetchReport(true); }, REFRESH_MS); return; }  // keep what is shown
-      response = null; meta = {error: String(err && err.message || err)}; state = 'error'; render();
+      response = null; meta = {error: String(err && err.message || err), zones: meta.zones}; state = 'error'; render();
     }).then(function () {
       if (mine === seq && state !== 'error') refreshTimer = setTimeout(function () { fetchReport(true); }, REFRESH_MS);
     });
@@ -102,6 +102,41 @@
     draw('volume-chart',Object.assign({},base,{title:'Generated-token volume',summary:el('volume-summary').textContent,unit:'tokens',unitLabel:'TOKENS',decimals:0,min:0,kind:'bar',series:[{name:'Cluster',color:'var(--accent)',points:volumes}]}));
     renderLegends();
   }
+
+  /* ---------- room climate: the sensor in the Spark room, with its green zone ---------- */
+  var roomCharts = ['room-temp-chart','room-rh-chart'];
+  function zoneTone(v, z) { return !finite(v) ? '' : v >= z.green[0] && v <= z.green[1] ? 'tone-success' : v >= z.warn[0] && v <= z.warn[1] ? 'tone-warning' : 'tone-danger'; }
+  function roomKPI(label, value, unit, tone, note) { return '<div class="room-kpi"><span>'+esc(label)+'</span><strong class="'+tone+'">'+esc(value)+(unit&&value!=='—'?'<small>'+esc(unit)+'</small>':'')+'</strong><em>'+esc(note)+'</em></div>'; }
+  function roomPlaceholder(id, title, detail) { if(charts[id]){charts[id].destroy();delete charts[id];} el(id).innerHTML='<div class="chart-placeholder"><strong>'+esc(title)+'</strong><span>'+esc(detail)+'</span></div>'; }
+  function renderRoom() {
+    var Z = meta.zones, sec = el('room-reports');
+    sec.hidden = !Z;
+    if (!Z) { roomCharts.forEach(function(id){ if(charts[id]){charts[id].destroy();delete charts[id];} }); return; }
+    setText('room-reports-caption','The sensor in the Spark room, read every 10 s. The shaded band is the green zone ('+Z.temp_f.green[0]+'–'+Z.temp_f.green[1]+' °F, '+Z.rh.green[0]+'–'+Z.rh.green[1]+'% RH); the limits are '+Z.temp_f.warn[0]+'–'+Z.temp_f.warn[1]+' °F and '+Z.rh.warn[0]+'–'+Z.rh.warn[1]+'%, NVIDIA\'s rating for a DGX Spark.');
+    setText('room-temp-band','Green zone '+Z.temp_f.green[0]+'–'+Z.temp_f.green[1]+' °F'); setText('room-rh-band','Green zone '+Z.rh.green[0]+'–'+Z.rh.green[1]+'%');
+    var shown = response && response.room && state !== 'loading' && state !== 'error', room = shown ? response.room : [];
+    var total = shown ? (Date.parse(response.range.end) - Date.parse(response.range.start)) / 1000 : 0;
+    var t = H.gaugeSummary(room,'temp_f'), r = H.gaugeSummary(room,'humidity'), tg = H.gaugeSummary(room,'temp_green'), rg = H.gaugeSummary(room,'rh_green');
+    if (!t.coverage_s) {
+      el('room-kpis').innerHTML = roomKPI('Mean temperature','—','','','—')+roomKPI('Peak temperature','—','','','—')+roomKPI('Mean humidity','—','','','—')+roomKPI('Time in green zone','—','','','—');
+      var why = state==='loading' ? ['Loading…',''] : state==='error' ? ['History unavailable','Try loading the report again.'] : ['No room readings in this range','Room readings are recorded from 28 Nov 2026 on.'];
+      roomCharts.forEach(function(id){ roomPlaceholder(id, why[0], why[1]); });
+      ['room-temp-summary','room-rh-summary','room-temp-coverage','room-rh-coverage'].forEach(function(id){ setText(id,'—'); });
+      return;
+    }
+    var cov = H.percentage(t.coverage_s, total), worst = Math.min(tg.mean, rg.mean);
+    el('room-kpis').innerHTML =
+      roomKPI('Mean temperature', number(t.mean,1), '°F', zoneTone(t.mean,Z.temp_f), number(t.min,1)+'–'+number(t.max,1)+' °F observed')
+      + roomKPI('Peak temperature', number(t.max,1), '°F', zoneTone(t.max,Z.temp_f), t.max_at ? utc(t.max_at,false)+' UTC' : 'time not recorded')
+      + roomKPI('Mean humidity', number(r.mean,0), '%', zoneTone(r.mean,Z.rh), number(r.min,0)+'–'+number(r.max,0)+'% observed')
+      + roomKPI('Time in green zone', number(worst,1), '%', worst >= 99.95 ? 'tone-success' : worst >= 90 ? 'tone-warning' : 'tone-danger', 'temp '+number(tg.mean,1)+'% · humidity '+number(rg.mean,1)+'% · '+percent(cov)+' observed');
+    setText('room-temp-summary','Mean '+number(t.mean,1)+' °F · range '+number(t.min,1)+'–'+number(t.max,1)+' °F · '+number(tg.mean,1)+'% of the time in the green zone');
+    setText('room-rh-summary','Mean '+number(r.mean,0)+'% · range '+number(r.min,0)+'–'+number(r.max,0)+'% · '+number(rg.mean,1)+'% of the time in the green zone');
+    setText('room-temp-coverage',percent(cov)+' coverage'); setText('room-rh-coverage',percent(H.percentage(r.coverage_s,total))+' coverage');
+    var base = {start:response.range.start,end:response.range.end};
+    draw('room-temp-chart',Object.assign({},base,{title:'Room temperature',summary:el('room-temp-summary').textContent,unit:'°F',unitLabel:'°F',decimals:1,envelope:true,band:{from:Z.temp_f.green[0],to:Z.temp_f.green[1]},series:[{name:'Room',color:'var(--accent)',points:gaugePoints(room,'temp_f')}]}));
+    draw('room-rh-chart',Object.assign({},base,{title:'Room humidity',summary:el('room-rh-summary').textContent,unit:'%',unitLabel:'% RH',decimals:0,min:0,max:100,envelope:true,band:{from:Z.rh.green[0],to:Z.rh.green[1]},series:[{name:'Room',color:'var(--accent)',points:gaugePoints(room,'humidity')}]}));
+  }
   function renderLegends() { var html=chosenNodes().map(function(n){return '<span>'+lineSwatch(nodeIndex(n.id))+esc(n.id)+'</span>';}).join('');el('temperature-legend').innerHTML=html;el('utilization-legend').innerHTML=html; }
   function renderNodes() {
     setText('node-summary-caption','All nodes for comparison · '+H.ranges[range].label+' · UTC');
@@ -117,35 +152,37 @@
     if(msg){var text=document.createElement('span');text.textContent=msg;notice.appendChild(text);}
     if(state==='error'){var retry=document.createElement('button');retry.className='button secondary-button';retry.textContent='Retry';retry.addEventListener('click',function(){fetchReport(false);});notice.appendChild(retry);}
   }
-  function syncTableSeries() {var allowed=['cluster'].concat(chosenNodes().map(function(n){return n.id;}));if(allowed.indexOf(tableSeries)<0)tableSeries='cluster';el('table-series').replaceChildren();allowed.forEach(function(id){el('table-series').appendChild(new Option(id==='cluster'?'Cluster-wide':id,id));});el('table-series').value=tableSeries;}
+  function syncTableSeries() {var allowed=['cluster'].concat(chosenNodes().map(function(n){return n.id;}));if(meta.zones&&response&&response.room)allowed.push('room');if(allowed.indexOf(tableSeries)<0)tableSeries='cluster';el('table-series').replaceChildren();allowed.forEach(function(id){el('table-series').appendChild(new Option(id==='cluster'?'Cluster-wide':id==='room'?'Room climate':id,id));});el('table-series').value=tableSeries;}
   function render(quiet) {
     load();
     document.querySelectorAll('[data-range]').forEach(function(button){button.setAttribute('aria-pressed',String(button.dataset.range===range));});el('node-filter').value=nodeId;
     var shown = response && state !== 'loading' && state !== 'error';
     setText('window-label',shown?utc(response.range.start,true)+' — '+utc(response.range.end,true):'—');
     setText('aggregation-label',shown?duration(response.range.bucket_seconds)+' buckets · '+response.cluster.length+' intervals · end exclusive'+(response.range.bucket_seconds>60?' · the last bucket is still filling':''):H.ranges[range].label);
-    renderNotice();renderSummary();renderCharts();renderNodes();
+    renderNotice();renderSummary();renderCharts();renderNodes();renderRoom();
     ['open-data','export-csv','data-export'].forEach(function(id){el(id).disabled=!summary;});
     if(!quiet)tablePage=0;syncTableSeries();if(el('data-dialog').open&&summary)renderDataTable();syncURL();
     if(!quiet&&state!=='loading')announce(H.ranges[range].label+' report, '+(nodeId==='all'?'all nodes':nodeId)+', '+state+'.');
   }
   function coverage(stats,span) { return Math.min.apply(null,stats.map(function(s){return s.coverage_s;}))/span*100; }
   function renderDataTable() {
-    var cluster=tableSeries==='cluster', points=cluster?response.cluster:response.node_series.find(function(s){return s.node_id===tableSeries;}).points;
+    var cluster=tableSeries==='cluster', isRoom=tableSeries==='room', points=cluster?response.cluster:isRoom?response.room:response.node_series.find(function(s){return s.node_id===tableSeries;}).points;
     var totalPages=Math.max(1,Math.ceil(points.length/pageSize));tablePage=Math.max(0,Math.min(tablePage,totalPages-1));
-    var headers=cluster?['Bucket start · UTC','Mean tok/s','Min–max tok/s','Generated tokens','Prompt tokens','Completed requests','Coverage*']:['Bucket start · UTC','Mean GPU %','Peak GPU %','Mean temp °C','Max temp °C','Coverage*'];
-    var caption=(cluster?'Cluster-wide metrics':tableSeries)+' · '+duration(response.range.bucket_seconds)+' buckets. *Coverage is the lowest coverage among the metrics in each row.';
+    var headers=isRoom?['Bucket start · UTC','Mean °F','Min–max °F','Mean RH %','Min–max RH %','Green zone % of time','Coverage*']:cluster?['Bucket start · UTC','Mean tok/s','Min–max tok/s','Generated tokens','Prompt tokens','Completed requests','Coverage*']:['Bucket start · UTC','Mean GPU %','Peak GPU %','Mean temp °C','Max temp °C','Coverage*'];
+    var caption=(cluster?'Cluster-wide metrics':isRoom?'Room climate':tableSeries)+' · '+duration(response.range.bucket_seconds)+' buckets. *Coverage is the lowest coverage among the metrics in each row.';
     var html='<caption>'+esc(caption)+'</caption><thead><tr>'+headers.map(function(h){return '<th scope="col">'+esc(h)+'</th>';}).join('')+'</tr></thead><tbody>';
-    points.slice(tablePage*pageSize,(tablePage+1)*pageSize).forEach(function(p){var cells=cluster?[number(p.throughput.mean,1),number(p.throughput.min,1)+'–'+number(p.throughput.max,1),number(p.generated_tokens.total),number(p.prompt_tokens.total),number(p.completed_requests.total),percent(coverage([p.throughput,p.generated_tokens,p.prompt_tokens,p.completed_requests],p.span_s))]:[number(p.gpu_pct.mean,1),number(p.gpu_pct.max,1),number(p.temp_c.mean,1),number(p.temp_c.max,1),percent(coverage([p.gpu_pct,p.temp_c],p.span_s))];html+='<tr><th scope="row">'+esc(utc(p.t,true))+'</th>'+cells.map(function(c){return '<td>'+esc(c)+'</td>';}).join('')+'</tr>';});
+    points.slice(tablePage*pageSize,(tablePage+1)*pageSize).forEach(function(p){var cells=isRoom?[number(p.temp_f.mean,1),number(p.temp_f.min,1)+'–'+number(p.temp_f.max,1),number(p.humidity.mean,0),number(p.humidity.min,0)+'–'+number(p.humidity.max,0),finite(p.temp_green.mean)?number(Math.min(p.temp_green.mean,p.rh_green.mean),1)+'%':'—',percent(coverage([p.temp_f,p.humidity],p.span_s))]:cluster?[number(p.throughput.mean,1),number(p.throughput.min,1)+'–'+number(p.throughput.max,1),number(p.generated_tokens.total),number(p.prompt_tokens.total),number(p.completed_requests.total),percent(coverage([p.throughput,p.generated_tokens,p.prompt_tokens,p.completed_requests],p.span_s))]:[number(p.gpu_pct.mean,1),number(p.gpu_pct.max,1),number(p.temp_c.mean,1),number(p.temp_c.max,1),percent(coverage([p.gpu_pct,p.temp_c],p.span_s))];html+='<tr><th scope="row">'+esc(utc(p.t,true))+'</th>'+cells.map(function(c){return '<td>'+esc(c)+'</td>';}).join('')+'</tr>';});
     html+='</tbody>';el('data-table').innerHTML=html;setText('data-page-status','Page '+(tablePage+1)+' of '+totalPages);setText('data-range-label',H.ranges[range].label+' · '+points.length+' buckets');el('data-prev').disabled=tablePage===0;el('data-next').disabled=tablePage>=totalPages-1;
   }
-  var csvColumns=['schema_version','data_mode','timestamp_utc','bucket_seconds','scope','node_id','throughput_mean_tok_s','throughput_min_tok_s','throughput_max_tok_s','throughput_max_at_utc','throughput_coverage_s','generated_tokens','generated_tokens_coverage_s','prompt_tokens','prompt_tokens_coverage_s','completed_requests','completed_requests_coverage_s','gpu_mean_pct','gpu_min_pct','gpu_max_pct','gpu_max_at_utc','gpu_coverage_s','temp_mean_c','temp_min_c','temp_max_c','temp_max_at_utc','temp_coverage_s'];
+  var csvColumns=['schema_version','data_mode','timestamp_utc','bucket_seconds','scope','node_id','throughput_mean_tok_s','throughput_min_tok_s','throughput_max_tok_s','throughput_max_at_utc','throughput_coverage_s','generated_tokens','generated_tokens_coverage_s','prompt_tokens','prompt_tokens_coverage_s','completed_requests','completed_requests_coverage_s','gpu_mean_pct','gpu_min_pct','gpu_max_pct','gpu_max_at_utc','gpu_coverage_s','temp_mean_c','temp_min_c','temp_max_c','temp_max_at_utc','temp_coverage_s','room_temp_mean_f','room_temp_min_f','room_temp_max_f','room_temp_max_at_utc','room_temp_coverage_s','room_temp_green_pct','room_rh_mean_pct','room_rh_min_pct','room_rh_max_pct','room_rh_coverage_s','room_rh_green_pct'];
   function csvCell(value) {if(value==null)return '';var text=String(value);if(typeof value==='string'&&/^[=+\-@\t\r]/.test(text))text="'"+text;return /[",\r\n]/.test(text)?'"'+text.replace(/"/g,'""')+'"':text;}
   function getCSV() {
     if(!summary)return '';
     var rows=[csvColumns];
     response.cluster.forEach(function(p){rows.push([response.schema_version,response.mode,p.t,p.span_s,'cluster','',p.throughput.mean,p.throughput.min,p.throughput.max,p.throughput.max_at,p.throughput.coverage_s,p.generated_tokens.total,p.generated_tokens.coverage_s,p.prompt_tokens.total,p.prompt_tokens.coverage_s,p.completed_requests.total,p.completed_requests.coverage_s,null,null,null,null,null,null,null,null,null,null]);});
     chosenNodes().forEach(function(n){response.node_series.find(function(s){return s.node_id===n.id;}).points.forEach(function(p){rows.push([response.schema_version,response.mode,p.t,p.span_s,'node',n.id,null,null,null,null,null,null,null,null,null,null,null,p.gpu_pct.mean,p.gpu_pct.min,p.gpu_pct.max,p.gpu_pct.max_at,p.gpu_pct.coverage_s,p.temp_c.mean,p.temp_c.min,p.temp_c.max,p.temp_c.max_at,p.temp_c.coverage_s]);});});
+    if(meta.zones&&response.room)response.room.forEach(function(p){rows.push([response.schema_version,response.mode,p.t,p.span_s,'room',''].concat(new Array(21).fill(null),[p.temp_f.mean,p.temp_f.min,p.temp_f.max,p.temp_f.max_at,p.temp_f.coverage_s,p.temp_green.mean,p.humidity.mean,p.humidity.min,p.humidity.max,p.humidity.coverage_s,p.rh_green.mean]));});
+    rows.forEach(function(row){while(row.length<csvColumns.length)row.push(null);});
     return rows.map(function(row){return row.map(csvCell).join(',');}).join('\r\n')+'\r\n';
   }
   function exportCSV() {var csv=getCSV();if(!csv)return '';var url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='spark-dyno-'+response.mode+'-'+range+'-'+nodeId+'-'+response.range.end.slice(0,10)+'.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(url);},1000);toast('CSV exported · cluster metrics and '+(nodeId==='all'?'all nodes':nodeId)+'.');return csv;}

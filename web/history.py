@@ -16,6 +16,10 @@ Each node (from the slow sampler's nvidia-smi reading, about every 20 s while th
       the next minute counts there too (so a healthy node shows full coverage), but with an unknown max_at, because
       the reading was not taken in that minute.
 
+Room (from the room sensor, every ~10 s, when ROOM_URL is set):
+  temp_f, humidity   held like a node reading, at most ROOM_HOLD_S. temp_green, rh_green: 100 while the reading is in
+      that moment's green zone, 0 outside it, so a bucket's mean is the percent of observed time in the green zone.
+
 Table minute(t, scope, metric): t = minute start (unix s), scope = "cluster" or a node id. Gauges keep wsum (value x
 seconds), cov (seconds), mn, mx, mx_at; counts keep total and cov. Rows exist only for minutes with an observation.
 """
@@ -34,7 +38,9 @@ RETAIN_S = 31 * 86400
 GAP_S = 2.5  # consecutive /health readings further apart than this: the seconds between them are not covered
 NODE_HOLD_S = 30  # a node reading stands for at most this long (the reading comes about every 20 s)
 FLUSH_AFTER_S = NODE_HOLD_S + 15  # a minute is written once nothing can still be added to it
-GAUGES = ("throughput", "gpu_pct", "temp_c")
+ROOM_HOLD_S = 30  # a room reading stands for at most this long (it comes about every 10 s)
+ROOM_METRICS = ("temp_f", "humidity", "temp_green", "rh_green")
+GAUGES = ("throughput", "gpu_pct", "temp_c") + ROOM_METRICS
 COUNTS = ("generated_tokens", "prompt_tokens", "completed_requests")
 
 
@@ -60,6 +66,7 @@ class History:
         self.acc = {}  # (minute, scope, metric) -> dict, not yet written
         self.last = None  # (t, requests, prompt, completion) of the previous valid /health reading
         self.pending = {}  # node id -> (t, gpu, temp): the latest reading, credited when the next arrives
+        self.room_pending = None  # (t, {metric: value}): the latest room reading, credited when the next arrives
         self.error = None
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with self._db() as db:
@@ -123,6 +130,30 @@ class History:
                     self._gauge(m, node, metric, v, seg, t0 if first else None)
             t, first = m + 60, False
 
+    def _credit_room(self, until):
+        p, self.room_pending = self.room_pending, None
+        if not p:
+            return
+        t0, vals = p
+        t1 = min(until, t0 + ROOM_HOLD_S)
+        t, first = t0, True
+        while t < t1:
+            m = int(t // 60) * 60
+            seg = min(t1, m + 60) - t
+            for metric, v in vals.items():
+                self._gauge(m, "room", metric, v, seg, t0 if first else None)
+            t, first = m + 60, False
+
+    def room_sample(self, now, temp_f, humidity, temp_green, rh_green):
+        """One good room reading; the greens are booleans for the zones in force when it was read."""
+        try:
+            with self.lock:
+                self._credit_room(now)
+                self.room_pending = (now, {"temp_f": float(temp_f), "humidity": float(humidity),
+                                           "temp_green": 100.0 if temp_green else 0.0, "rh_green": 100.0 if rh_green else 0.0})
+        except Exception as e:
+            self.error = "history: %s" % e
+
     def node_sample(self, now, infos):
         """The slow sampler's node_info list (one dict per node, in NODES order)."""
         try:
@@ -148,6 +179,7 @@ class History:
             if everything:
                 for n in list(self.pending):
                     self._credit(n, now)
+                self._credit_room(now)
             keys = [k for k in self.acc if everything or k[0] + 60 + FLUSH_AFTER_S <= now]
             rows = [(k, self.acc.pop(k)) for k in keys]
         if not rows:
@@ -236,10 +268,11 @@ class History:
                                                     "gpu_pct": gauge(i, nd["id"], "gpu_pct"),
                                                     "temp_c": gauge(i, nd["id"], "temp_c")} for i in range(n)]}
                   for nd in self.nodes]
+        room = [{"t": iso(start + i * bucket), "span_s": bucket, **{m: gauge(i, "room", m) for m in ROOM_METRICS}} for i in range(n)]
         return {"schema_version": SCHEMA_VERSION, "mode": "historical",
                 "range": {"key": key, "start": iso(start), "end": iso(end), "bucket_seconds": bucket, "time_zone": "UTC"},
                 "collection": {"interval_seconds": 1},
-                "nodes": self.nodes, "cluster": cluster, "node_series": series}
+                "nodes": self.nodes, "cluster": cluster, "node_series": series, "room": room}
 
     def first_minute(self):
         """When collection began (the oldest kept minute), for the page's empty-state text."""
