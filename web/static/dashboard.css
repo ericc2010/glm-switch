@@ -349,6 +349,7 @@ dialog::backdrop { background: rgba(3,7,10,.74); backdrop-filter: blur(5px); }
 .room-hour { position: relative; height: 3px; margin-top: 4px; }
 .room-range { position: absolute; top: 0; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--text-muted) 70%, transparent); transition: left .6s var(--ease-standard), width .6s var(--ease-standard); }
 .room-ticks { position: absolute; left: 0; right: 0; bottom: 0; height: 13px; }
+.room-ticks span.is-limit { color: var(--danger); opacity: .8; }
 .room-ticks span { position: absolute; transform: translateX(-50%); font-family: var(--font-mono); font-size: 10.5px; line-height: 1; color: var(--success); white-space: nowrap; }
 .room-trend { display: flex; flex-direction: column; justify-content: space-between; }
 .room-trend-note { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }

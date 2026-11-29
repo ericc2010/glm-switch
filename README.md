@@ -114,8 +114,9 @@ shows a timer strip with the step it is on; a stalled engine shows a red strip. 
 10 s. The page must show the values as text, such as `73.6°F` and `36% humidity` (a `°C` figure is used when there is
 one); no JSON API is needed. The panel shows both on scales with a green zone between amber and red bands, the hour's
 low to high, and a trend line over the green zone. Set the zones with `ROOM_TEMP_GREEN_F`, `ROOM_TEMP_WARN_F`,
-`ROOM_RH_GREEN` and `ROOM_RH_WARN` ("low high", °F and % relative humidity; defaults 65-78 / 60-85 °F and 30-60 /
-20-70 %). A reading older than 60 s shows as stale. The hour of readings is kept in memory, so it restarts with the page.
+`ROOM_RH_GREEN` and `ROOM_RH_WARN` ("low high", °F and % relative humidity). The defaults suit a DGX Spark: NVIDIA
+rates it for 41-86 °F (5-30 °C) and 10-90 % humidity, non-condensing, so those are the red lines (`_WARN`), and green
+is 50-80 °F and 20-80 %. A reading older than 60 s shows as stale. The hour of readings is kept in memory, so it restarts with the page.
 
 ## How often it looks
 

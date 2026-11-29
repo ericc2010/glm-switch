@@ -376,7 +376,8 @@
   }
 
   /* ---------- room climate: the sensor in the room, read by the head every 10 s ---------- */
-  const ROOM_SCALE = { temp_f: [55, 95], rh: [0, 100] };
+  // each bar runs a little past the amber band (the units' limits) so the red ends are visible; humidity stays 0-100
+  const roomEnds = (kind, z) => { const p = (z.warn[1] - z.warn[0]) * .14; return kind === 'rh' ? [Math.max(0, z.warn[0] - p), Math.min(100, z.warn[1] + p)] : [z.warn[0] - p, z.warn[1] + p]; };
   const ROOM_TONE = { green: 'success', warn: 'warning', danger: 'danger' };
   const roomWord = (kind, z, v) => {
     if (z.green[0] <= v && v <= z.green[1]) return 'In green zone';
@@ -386,7 +387,7 @@
   };
   const fmt1 = v => (Math.round(v * 10) / 10).toFixed(1);
   function roomScale(el, kind, z, v, hour, fmt) {
-    const [a, b] = ROOM_SCALE[kind], pc = x => Math.max(0, Math.min(100, 100 * (x - a) / (b - a)));
+    const [a, b] = roomEnds(kind, z), pc = x => Math.max(0, Math.min(100, 100 * (x - a) / (b - a)));
     const g0 = pc(z.green[0]), g1 = pc(z.green[1]), w0 = pc(z.warn[0]), w1 = pc(z.warn[1]);
     // the bands: danger, warn, the green zone, warn, danger (hard stops, so each band reads as a block)
     const band = `linear-gradient(90deg, var(--room-danger) 0 ${w0}%, var(--room-warn) ${w0}% ${g0}%, var(--room-green) ${g0}% ${g1}%, var(--room-warn) ${g1}% ${w1}%, var(--room-danger) ${w1}% 100%)`;
@@ -396,7 +397,8 @@
     el.children[0].style.background = band;
     el.children[0].innerHTML = mark;
     el.children[1].innerHTML = range;
-    el.children[2].innerHTML = `<span style="left:${g0}%">${fmt(z.green[0])}</span><span style="left:${g1}%">${fmt(z.green[1])}</span>`;
+    el.children[2].innerHTML = `<span class="is-limit" style="left:${w0}%" title="limit">${fmt(z.warn[0])}</span><span style="left:${g0}%">${fmt(z.green[0])}</span>`
+      + `<span style="left:${g1}%">${fmt(z.green[1])}</span><span class="is-limit" style="left:${w1}%" title="limit">${fmt(z.warn[1])}</span>`;
   }
   function renderRoom(s) {
     const R = s.room, sec = $('room-section');
@@ -450,13 +452,14 @@
     const r = R.reading, Z = R.zones;
     openDialog({ eyebrow: 'Room climate', title: r ? `${fmt1(r.temp_f)} °F · ${Math.round(r.humidity)}%` : 'No reading yet',
       tone: r && R.ok ? ({ green: null, warn: 'warning', danger: 'danger' })[r.temp_zone] : 'warning',
-      description: `The temperature and humidity sensor at ${esc(R.url)}, read by the head Spark every ${R.every_s} s. The Sparks pull this air through their coolers, so a warm room means hotter GPUs and, past a point, slower clocks.`,
+      description: `The temperature and humidity sensor at ${esc(R.url)}, read by the head Spark every ${R.every_s} s. The Sparks pull this air through their coolers, so a warm room means hotter GPUs and, near the limit, slower clocks.`,
       body: rows([['Temperature', r ? `${fmt1(r.temp_f)} °F (${fmt1(r.temp_c)} °C)` : '—'], ['Humidity', r ? Math.round(r.humidity) + '% relative' : '—'],
         ['Last reading', r ? (R.ok ? R.age_s + ' s ago' : dur(R.age_s) + ' ago (stale)') : '—'],
         ['This hour', R.hour ? `${fmt1(R.hour.temp_f[0])}–${fmt1(R.hour.temp_f[1])} °F · ${Math.round(R.hour.rh[0])}–${Math.round(R.hour.rh[1])}%` : '—'],
-        ['Temperature green zone', `${Z.temp_f.green[0]}–${Z.temp_f.green[1]} °F (amber to ${Z.temp_f.warn[0]}–${Z.temp_f.warn[1]} °F)`],
-        ['Humidity green zone', `${Z.rh.green[0]}–${Z.rh.green[1]}% (amber to ${Z.rh.warn[0]}–${Z.rh.warn[1]}%)`]].concat(R.error ? [['Last sensor error', R.error]] : []))
-        + '<div class="detail-note">The green zones are set in the head\'s <code>config.env</code> (<code>ROOM_TEMP_GREEN_F</code>, <code>ROOM_RH_GREEN</code> and the <code>_WARN</code> pair for amber). Dry air under about 20% raises static risk; damp air over about 70% risks condensation on cold parts.</div>' });
+        ['Temperature green zone', `${Z.temp_f.green[0]}–${Z.temp_f.green[1]} °F`], ['Temperature limits (red outside)', `${Z.temp_f.warn[0]}–${Z.temp_f.warn[1]} °F`],
+        ['Humidity green zone', `${Z.rh.green[0]}–${Z.rh.green[1]}%`], ['Humidity limits (red outside)', `${Z.rh.warn[0]}–${Z.rh.warn[1]}%`]].concat(R.error ? [['Last sensor error', R.error]] : []))
+        + '<div class="detail-note"><strong>NVIDIA\'s limits for a DGX Spark:</strong> operating temperature 5–30 °C (41–86 °F), humidity 10–90% with no condensation. Red means outside those limits. Amber is inside them but close: near 86 °F the GPUs run hot and slow their clocks under a long load; under 20% humidity static is more likely.</div>'
+        + '<div class="detail-note">The zones are set in the head\'s <code>config.env</code>: <code>ROOM_TEMP_GREEN_F</code> and <code>ROOM_RH_GREEN</code> for green, <code>ROOM_TEMP_WARN_F</code> and <code>ROOM_RH_WARN</code> for the limits.</div>' });
   }
 
   /* ---------- dialogs and actions ---------- */

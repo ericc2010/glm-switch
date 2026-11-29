@@ -318,6 +318,8 @@ def recent_clients(conns, now):
 
 # The room the Sparks stand in: a temperature and humidity sensor whose only interface is a small HTML page
 # ("73.6°F", "36% humidity", "23.1°C"). ROOM_URL empty: no room panel. The zones are °F and % relative humidity.
+# Defaults: NVIDIA's DGX Spark limits are the amber band's edges (operating 5-30 °C = 41-86 °F, 10-90 % RH
+# non-condensing, docs.nvidia.com/dgx/dgx-spark/hardware.html); green keeps a margin inside them.
 ROOM_URL = CONF.get("ROOM_URL", "").strip()
 ROOM_EVERY_S = 10
 ROOM_STALE_S = 60  # no good reading this long: the page shows the last one as stale
@@ -332,8 +334,8 @@ def _pair(key, default):
         return [float(x) for x in default.split()]
 
 
-ROOM_ZONES = {"temp_f": {"green": _pair("ROOM_TEMP_GREEN_F", "65 78"), "warn": _pair("ROOM_TEMP_WARN_F", "60 85")},
-              "rh": {"green": _pair("ROOM_RH_GREEN", "30 60"), "warn": _pair("ROOM_RH_WARN", "20 70")}}
+ROOM_ZONES = {"temp_f": {"green": _pair("ROOM_TEMP_GREEN_F", "50 80"), "warn": _pair("ROOM_TEMP_WARN_F", "41 86")},
+              "rh": {"green": _pair("ROOM_RH_GREEN", "20 80"), "warn": _pair("ROOM_RH_WARN", "10 90")}}
 _room = {"reading": None, "t": 0.0, "error": None, "tries": 0}
 _room_hist = deque(maxlen=ROOM_HOUR_S // ROOM_EVERY_S + 2)  # (time, °F, % RH), one per good reading
 
