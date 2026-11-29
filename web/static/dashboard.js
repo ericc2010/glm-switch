@@ -430,11 +430,12 @@
   function drawRoom(h) {
     const svg = $('room-spark'), pts = (h && h.samples) || [];
     if (!S || !S.room || pts.length < 2) { svg.innerHTML = ''; return; }
-    const z = S.room.zones.temp_f.green, t1 = pts[pts.length - 1][0], t0 = t1 - h.seconds;
+    const z = S.room.zones.temp_f.green, t1 = pts[pts.length - 1][0];
+    const span = Math.max(120, Math.min(h.seconds, t1 - pts[0][0])), t0 = t1 - span;  // the axis grows with the data, up to an hour
     const vs = pts.map(p => p[1]);
     let lo = Math.min(...vs) - 1.5, hi = Math.max(...vs) + 1.5;
     if (hi - lo < 4) { const m = (hi + lo) / 2; lo = m - 2; hi = m + 2; }
-    const x = t => (300 * (t - t0) / h.seconds).toFixed(1), y = v => (60 - 56 * (v - lo) / (hi - lo)).toFixed(1);
+    const x = t => (296 * (t - t0) / span).toFixed(1), y = v => (60 - 56 * (v - lo) / (hi - lo)).toFixed(1);
     const gy1 = Math.max(lo, Math.min(hi, z[1])), gy0 = Math.max(lo, Math.min(hi, z[0]));
     const green = gy1 > gy0 ? `<rect x="0" width="300" y="${y(gy1)}" height="${(y(gy0) - y(gy1)).toFixed(1)}" fill="var(--success)" opacity=".10"/>` : '';
     const edge = v => v > lo && v < hi ? `<line x1="0" x2="300" y1="${y(v)}" y2="${y(v)}" stroke="var(--success)" stroke-dasharray="3 4" opacity=".55" vector-effect="non-scaling-stroke"/>` : '';
