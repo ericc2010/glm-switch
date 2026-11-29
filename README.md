@@ -102,12 +102,20 @@ the current request are remembered in `/tmp/glm-switch-conns.state`. A very long
 
 `http://<head>:8891/` is a one-screen dashboard in the Spark Performance Dyno design: a throughput dial with the
 recorded peak marked, mean GPU and pool-free gauges, the request count and the ring-cable reading with what the engine
-is doing, a ten-minute throughput trace, a card per Spark (click one for details), the client requests with a Drop
-button each, the Normal/Ablit profiles with their switch buttons (Ablit's carries a warning), the Unstick menu
+is doing, a ten-minute throughput trace, the room's temperature and humidity (optional, below), a card per Spark (click
+one for details), the client requests with a Drop button each (a client stays listed, dashed, for 30 s between its
+requests), the Normal/Ablit profiles with their switch buttons (Ablit's carries a warning), the Unstick menu
 (diagnostics, drop all, restart, in that order), the last switch's log and the all-time totals. A switch or restart
 shows a timer strip with the step it is on; a stalled engine shows a red strip. Four colour themes under the gear
 (remembered per browser). Everything is served by the head itself, fonts included, so it works with no internet.
 `/classic` is the previous plain page on the same data.
+
+**Room climate (optional).** Set `ROOM_URL` to a temperature and humidity sensor's web page and the head reads it every
+10 s. The page must show the values as text, such as `73.6°F` and `36% humidity` (a `°C` figure is used when there is
+one); no JSON API is needed. The panel shows both on scales with a green zone between amber and red bands, the hour's
+low to high, and a trend line over the green zone. Set the zones with `ROOM_TEMP_GREEN_F`, `ROOM_TEMP_WARN_F`,
+`ROOM_RH_GREEN` and `ROOM_RH_WARN` ("low high", °F and % relative humidity; defaults 65-78 / 60-85 °F and 30-60 /
+20-70 %). A reading older than 60 s shows as stale. The hour of readings is kept in memory, so it restarts with the page.
 
 ## How often it looks
 
