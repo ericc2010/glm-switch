@@ -7,7 +7,7 @@ second (the meters are means over the last few seconds), a slow one does the res
   GET  /             the page (the Spark Performance Dyno design); /classic is the plain page it replaced
   GET  /static/...   the page's stylesheet, script, fonts and gauge component (web/static)
   GET  /api/status   state, live numbers, all-time totals, the API price list, each Spark, downloads, the last switch's log (JSON, for other tools too)
-  GET  /api/history  the last 10 minutes of tokens/s and cable MB/s, one sample a second
+  GET  /api/history  the last 10 minutes of tokens/s and cable MB/s, one sample a second, and the last hour of room readings
   GET  /reports      the Reports page: usage, throughput and GPU history over 1 h to 30 days (web/history.py)
   GET  /api/reports?range=1h|6h|24h|7d|30d   that history as JSON (one-minute aggregates rolled up into buckets)
   POST /api/switch   {"target": "normal" | "ablit", "force": false}
@@ -314,6 +314,83 @@ def recent_clients(conns, now):
     out = [{"client": v["client"], "peer": v["peer"], "last_seen_s": int(now - v["t"])}
            for ip, v in _seen.items() if ip not in live]
     return sorted(out, key=lambda r: r["last_seen_s"])
+
+
+# The room the Sparks stand in: a temperature and humidity sensor whose only interface is a small HTML page
+# ("73.6°F", "36% humidity", "23.1°C"). ROOM_URL empty: no room panel. The zones are °F and % relative humidity.
+ROOM_URL = CONF.get("ROOM_URL", "").strip()
+ROOM_EVERY_S = 10
+ROOM_STALE_S = 60  # no good reading this long: the page shows the last one as stale
+ROOM_HOUR_S = 3600
+
+
+def _pair(key, default):
+    try:
+        lo, hi = (float(x) for x in CONF.get(key, default).split())
+        return [lo, hi] if lo < hi else [float(x) for x in default.split()]
+    except ValueError:
+        return [float(x) for x in default.split()]
+
+
+ROOM_ZONES = {"temp_f": {"green": _pair("ROOM_TEMP_GREEN_F", "65 78"), "warn": _pair("ROOM_TEMP_WARN_F", "60 85")},
+              "rh": {"green": _pair("ROOM_RH_GREEN", "30 60"), "warn": _pair("ROOM_RH_WARN", "20 70")}}
+_room = {"reading": None, "t": 0.0, "error": None, "tries": 0}
+_room_hist = deque(maxlen=ROOM_HOUR_S // ROOM_EVERY_S + 2)  # (time, °F, % RH), one per good reading
+
+
+def parse_room(html):
+    """{"temp_f", "temp_c", "humidity"} from the sensor's page, or None when the page does not carry both numbers."""
+    f = re.search(r"(-?\d+(?:\.\d+)?)\s*(?:°|&deg;|&#176;)\s*F", html)
+    h = re.search(r"(\d+(?:\.\d+)?)\s*%\s*(?:RH|humidity)", html, re.I)
+    if not f or not h:
+        return None
+    c = re.search(r"(-?\d+(?:\.\d+)?)\s*(?:°|&deg;|&#176;)\s*C", html)
+    tf, rh = float(f.group(1)), float(h.group(1))
+    if not (-40 <= tf <= 150 and 0 <= rh <= 100):
+        return None
+    return {"temp_f": tf, "temp_c": float(c.group(1)) if c else round((tf - 32) / 1.8, 1), "humidity": rh}
+
+
+def zone(v, z):
+    """green inside the green band, warn inside the warn band, else danger."""
+    if z["green"][0] <= v <= z["green"][1]:
+        return "green"
+    return "warn" if z["warn"][0] <= v <= z["warn"][1] else "danger"
+
+
+def room_status(now):
+    """The room block of /api/status: the last reading, its zones, and the hour's low and high."""
+    r = _room["reading"]
+    out = {"url": ROOM_URL, "zones": ROOM_ZONES, "every_s": ROOM_EVERY_S, "error": _room["error"]}
+    if r is None:
+        return dict(out, ok=False, reading=None)
+    age = int(now - _room["t"])
+    hour = [x for x in _room_hist if now - x[0] <= ROOM_HOUR_S]
+    out.update(ok=age <= ROOM_STALE_S, age_s=age, reading=dict(r, temp_zone=zone(r["temp_f"], ROOM_ZONES["temp_f"]),
+                                                                  rh_zone=zone(r["humidity"], ROOM_ZONES["rh"])))
+    if hour:
+        out["hour"] = {"temp_f": [min(x[1] for x in hour), max(x[1] for x in hour)],
+                       "rh": [min(x[2] for x in hour), max(x[2] for x in hour)], "readings": len(hour),
+                       "span_s": int(now - hour[0][0])}
+    return out
+
+
+def sample_room_forever():
+    """Read the room sensor every ROOM_EVERY_S. The sensor is slow and sometimes does not answer: one retry, then wait."""
+    while True:
+        for attempt in (1, 2):
+            try:
+                with urllib.request.urlopen(ROOM_URL, timeout=4) as resp:
+                    r = parse_room(resp.read(20000).decode("utf-8", "replace"))
+                if r is None:
+                    raise ValueError("the sensor page has no temperature and humidity on it")
+                now = time.time()
+                _room.update(reading=r, t=now, error=None)
+                _room_hist.append((int(now), r["temp_f"], r["humidity"]))
+                break
+            except Exception as e:  # keep the last good reading; the page marks it stale after ROOM_STALE_S
+                _room["error"] = str(e) or e.__class__.__name__
+        time.sleep(ROOM_EVERY_S)
 
 
 def cable_sample(now):
@@ -626,6 +703,7 @@ def status():
     out["action_model"] = a.group(2) if a and a.group(1) == "use" else None
     out["action_target"] = (a.group(3) if a and a.group(1) == "use" else a.group(1) if a else None)
     out["diag"] = dict(_diag)
+    out["room"] = room_status(time.time()) if ROOM_URL else None
     return out
 
 
@@ -727,7 +805,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/status":
             self._send(200, json.dumps(status()), public=True)
         elif path == "/api/history":
-            self._send(200, json.dumps({"seconds": HISTORY_S, "samples": list(_hist)}), public=True)
+            self._send(200, json.dumps({"seconds": HISTORY_S, "samples": list(_hist),
+                                         "room": {"seconds": ROOM_HOUR_S, "samples": list(_room_hist)} if ROOM_URL else None}), public=True)
         elif path.startswith("/static/"):
             rel = os.path.normpath(path[len("/static/"):])
             full = os.path.join(STATIC, rel)
@@ -798,4 +877,6 @@ if __name__ == "__main__":
     threading.Thread(target=sample_fast_forever, daemon=True).start()
     threading.Thread(target=sample_forever, daemon=True).start()
     threading.Thread(target=HIST.run_flusher, daemon=True).start()
+    if ROOM_URL:
+        threading.Thread(target=sample_room_forever, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

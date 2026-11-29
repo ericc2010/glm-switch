@@ -8,11 +8,11 @@
 <link rel="icon" href="/static/brand/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/styles/fonts.css">
 <link rel="stylesheet" href="/static/styles/tokens.css">
-<link rel="stylesheet" href="/static/dashboard.css?v=read2">
-<link rel="stylesheet" href="/static/reports/navigation.css?v=read2">
+<link rel="stylesheet" href="/static/dashboard.css?v=room1">
+<link rel="stylesheet" href="/static/reports/navigation.css?v=room1">
 <script>try { var t = localStorage.getItem("dyno-theme"); if (t) document.documentElement.setAttribute("data-theme", t); } catch (e) {}</script>
-<script defer src="/static/components/gauges.js?v=read2"></script>
-<script defer src="/static/dashboard.js?v=read2"></script>
+<script defer src="/static/components/gauges.js?v=room1"></script>
+<script defer src="/static/dashboard.js?v=room1"></script>
 </head>
 <body>
 <header class="app-header">
@@ -93,6 +93,27 @@
         <span class="history-samples" id="history-samples"></span>
       </div>
     </div>
+  </section>
+
+  <section class="panel room-section" id="room-section" aria-labelledby="room-heading" hidden>
+    <div class="section-heading"><h2 id="room-heading">Room climate</h2><span class="section-caption" id="room-caption">Connecting to the sensor…</span></div>
+    <button class="room-body" id="room-body" type="button" aria-label="Room climate details">
+      <div class="room-gauge" id="room-temp">
+        <div class="room-top"><span class="metric-label">Temperature</span><span class="room-chip tone-muted" id="room-temp-chip">—</span></div>
+        <div class="room-value"><strong id="room-temp-value">—</strong><span class="room-alt" id="room-temp-alt"></span></div>
+        <div class="room-scale" id="room-temp-scale" aria-hidden="true"></div>
+      </div>
+      <div class="room-gauge" id="room-rh">
+        <div class="room-top"><span class="metric-label">Humidity</span><span class="room-chip tone-muted" id="room-rh-chip">—</span></div>
+        <div class="room-value"><strong id="room-rh-value">—</strong><span class="room-alt" id="room-rh-alt">relative</span></div>
+        <div class="room-scale" id="room-rh-scale" aria-hidden="true"></div>
+      </div>
+      <div class="room-trend">
+        <div class="room-top"><span class="metric-label">Last hour</span><span class="room-trend-note" id="room-trend-note"></span></div>
+        <svg class="room-spark" id="room-spark" viewBox="0 0 300 64" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div class="room-trend-foot" id="room-trend-foot"></div>
+      </div>
+    </button>
   </section>
 
   <section class="panel nodes-section" aria-labelledby="nodes-heading">

@@ -337,7 +337,7 @@
     if (!s.state) { $('hero').textContent = s.error ? 'Status error: ' + s.error : 'Collecting the first reading…'; return; }
     S = s;
     busy = s.switching || s.state === 'starting';
-    renderHeader(s); renderGauges(s); renderNodes(s); renderRequests(s); renderModels(s); renderTotals(s); renderSavings(s); renderLog(s);
+    renderHeader(s); renderGauges(s); renderNodes(s); renderRequests(s); renderModels(s); renderTotals(s); renderSavings(s); renderLog(s); renderRoom(s);
   }
 
   async function refresh() {
@@ -371,8 +371,91 @@
     $('history-samples').textContent = pts.length < 90 ? `${pts.length} S OF DATA` : `${Math.round(pts.length / 60)} MIN OF DATA`;
   }
   async function history() {
-    try { drawHistory(await (await fetch('/api/history')).json()); } catch { /* the next try is in 10 s */ }
+    try { const h = await (await fetch('/api/history')).json(); drawHistory(h); drawRoom(h.room); } catch { /* the next try is in 10 s */ }
     setTimeout(history, 10000);
+  }
+
+  /* ---------- room climate: the sensor in the room, read by the head every 10 s ---------- */
+  const ROOM_SCALE = { temp_f: [55, 95], rh: [0, 100] };
+  const ROOM_TONE = { green: 'success', warn: 'warning', danger: 'danger' };
+  const roomWord = (kind, z, v) => {
+    if (z.green[0] <= v && v <= z.green[1]) return 'In green zone';
+    const low = v < z.green[0], bad = !(z.warn[0] <= v && v <= z.warn[1]);
+    if (kind === 'temp_f') return low ? (bad ? 'Too cold' : 'Cool') : (bad ? 'Too hot' : 'Warm');
+    return low ? (bad ? 'Too dry' : 'Dry') : (bad ? 'Too humid' : 'Humid');
+  };
+  const fmt1 = v => (Math.round(v * 10) / 10).toFixed(1);
+  function roomScale(el, kind, z, v, hour, fmt) {
+    const [a, b] = ROOM_SCALE[kind], pc = x => Math.max(0, Math.min(100, 100 * (x - a) / (b - a)));
+    const g0 = pc(z.green[0]), g1 = pc(z.green[1]), w0 = pc(z.warn[0]), w1 = pc(z.warn[1]);
+    // the bands: danger, warn, the green zone, warn, danger (hard stops, so each band reads as a block)
+    const band = `linear-gradient(90deg, var(--room-danger) 0 ${w0}%, var(--room-warn) ${w0}% ${g0}%, var(--room-green) ${g0}% ${g1}%, var(--room-warn) ${g1}% ${w1}%, var(--room-danger) ${w1}% 100%)`;
+    const range = hour ? `<span class="room-range" style="left:${pc(hour[0])}%;width:${Math.max(.8, pc(hour[1]) - pc(hour[0]))}%" title="this hour"></span>` : '';
+    const mark = v == null ? '' : `<span class="room-marker" style="left:${pc(v)}%"></span>`;
+    if (!el.firstChild) el.innerHTML = '<div class="room-track"></div><div class="room-hour"></div><div class="room-ticks"></div>';
+    el.children[0].style.background = band;
+    el.children[0].innerHTML = mark;
+    el.children[1].innerHTML = range;
+    el.children[2].innerHTML = `<span style="left:${g0}%">${fmt(z.green[0])}</span><span style="left:${g1}%">${fmt(z.green[1])}</span>`;
+  }
+  function renderRoom(s) {
+    const R = s.room, sec = $('room-section');
+    sec.hidden = !R;
+    if (!R) return;
+    const r = R.reading, Z = R.zones, host = (R.url || '').replace(/^https?:\/\//, '').replace(/\/$/, '');
+    sec.classList.toggle('is-stale', !!r && !R.ok);
+    $('room-caption').textContent = !r ? (R.error ? `Sensor ${host} not answering` : `Waiting for the sensor at ${host}…`)
+      : `Sensor ${host} · ${R.ok ? 'read ' + (R.age_s < 2 ? 'just now' : R.age_s + ' s ago') : 'no reading for ' + dur(R.age_s)}`;
+    const chip = (id, kind, v, zn) => {
+      const c = $(id);
+      if (v == null) { c.textContent = '—'; c.className = 'room-chip tone-muted'; return; }
+      c.textContent = R.ok ? roomWord(kind, Z[kind], v) : 'Stale';
+      c.className = 'room-chip tone-' + (R.ok ? ROOM_TONE[zn] : 'muted');
+    };
+    const tf = r ? r.temp_f : null, rh = r ? r.humidity : null;
+    $('room-temp-value').innerHTML = tf == null ? '—' : `${fmt1(tf)}<small>°F</small>`;
+    $('room-temp-alt').textContent = r ? fmt1(r.temp_c) + ' °C' : '';
+    $('room-rh-value').innerHTML = rh == null ? '—' : `${Math.round(rh)}<small>%</small>`;
+    $('room-temp-value').className = 'tone-' + (r && R.ok ? ROOM_TONE[r.temp_zone] : 'muted');
+    $('room-rh-value').className = 'tone-' + (r && R.ok ? ROOM_TONE[r.rh_zone] : 'muted');
+    chip('room-temp-chip', 'temp_f', tf, r && r.temp_zone);
+    chip('room-rh-chip', 'rh', rh, r && r.rh_zone);
+    roomScale($('room-temp-scale'), 'temp_f', Z.temp_f, tf, R.hour && R.hour.temp_f, v => v + '°');
+    roomScale($('room-rh-scale'), 'rh', Z.rh, rh, R.hour && R.hour.rh, v => v + '%');
+    const H = R.hour;
+    $('room-trend-note').textContent = H ? `${fmt1(H.temp_f[0])}–${fmt1(H.temp_f[1])} °F` : '';
+    $('room-trend-foot').textContent = H ? `Humidity ${Math.round(H.rh[0])}–${Math.round(H.rh[1])}% · ${H.span_s < 3000 ? Math.max(1, Math.round(H.span_s / 60)) + ' min' : '1 h'} of readings` : 'Collecting…';
+  }
+  /* the hour's temperature line over the green zone; the y range follows the data so a 1° drift is visible */
+  function drawRoom(h) {
+    const svg = $('room-spark'), pts = (h && h.samples) || [];
+    if (!S || !S.room || pts.length < 2) { svg.innerHTML = ''; return; }
+    const z = S.room.zones.temp_f.green, t1 = pts[pts.length - 1][0], t0 = t1 - h.seconds;
+    const vs = pts.map(p => p[1]);
+    let lo = Math.min(...vs) - 1.5, hi = Math.max(...vs) + 1.5;
+    if (hi - lo < 4) { const m = (hi + lo) / 2; lo = m - 2; hi = m + 2; }
+    const x = t => (300 * (t - t0) / h.seconds).toFixed(1), y = v => (60 - 56 * (v - lo) / (hi - lo)).toFixed(1);
+    const gy1 = Math.max(lo, Math.min(hi, z[1])), gy0 = Math.max(lo, Math.min(hi, z[0]));
+    const green = gy1 > gy0 ? `<rect x="0" width="300" y="${y(gy1)}" height="${(y(gy0) - y(gy1)).toFixed(1)}" fill="var(--success)" opacity=".10"/>` : '';
+    const edge = v => v > lo && v < hi ? `<line x1="0" x2="300" y1="${y(v)}" y2="${y(v)}" stroke="var(--success)" stroke-dasharray="3 4" opacity=".55" vector-effect="non-scaling-stroke"/>` : '';
+    let d = '', prev = null;
+    for (const p of pts) { d += (prev && p[0] - prev <= 45 ? ' L ' : ' M ') + x(p[0]) + ' ' + y(p[1]); prev = p[0]; }
+    const last = pts[pts.length - 1];
+    svg.innerHTML = `${green}${edge(z[0])}${edge(z[1])}<path d="${d}" fill="none" stroke="var(--text)" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`
+      + `<circle cx="${x(last[0])}" cy="${y(last[1])}" r="2.6" fill="var(--text)"/>`;
+  }
+  function showRoom() {
+    const R = S && S.room; if (!R) return;
+    const r = R.reading, Z = R.zones;
+    openDialog({ eyebrow: 'Room climate', title: r ? `${fmt1(r.temp_f)} °F · ${Math.round(r.humidity)}%` : 'No reading yet',
+      tone: r && R.ok ? ({ green: null, warn: 'warning', danger: 'danger' })[r.temp_zone] : 'warning',
+      description: `The temperature and humidity sensor at ${esc(R.url)}, read by the head Spark every ${R.every_s} s. The Sparks pull this air through their coolers, so a warm room means hotter GPUs and, past a point, slower clocks.`,
+      body: rows([['Temperature', r ? `${fmt1(r.temp_f)} °F (${fmt1(r.temp_c)} °C)` : '—'], ['Humidity', r ? Math.round(r.humidity) + '% relative' : '—'],
+        ['Last reading', r ? (R.ok ? R.age_s + ' s ago' : dur(R.age_s) + ' ago (stale)') : '—'],
+        ['This hour', R.hour ? `${fmt1(R.hour.temp_f[0])}–${fmt1(R.hour.temp_f[1])} °F · ${Math.round(R.hour.rh[0])}–${Math.round(R.hour.rh[1])}%` : '—'],
+        ['Temperature green zone', `${Z.temp_f.green[0]}–${Z.temp_f.green[1]} °F (amber to ${Z.temp_f.warn[0]}–${Z.temp_f.warn[1]} °F)`],
+        ['Humidity green zone', `${Z.rh.green[0]}–${Z.rh.green[1]}% (amber to ${Z.rh.warn[0]}–${Z.rh.warn[1]}%)`]].concat(R.error ? [['Last sensor error', R.error]] : []))
+        + '<div class="detail-note">The green zones are set in the head\'s <code>config.env</code> (<code>ROOM_TEMP_GREEN_F</code>, <code>ROOM_RH_GREEN</code> and the <code>_WARN</code> pair for amber). Dry air under about 20% raises static risk; damp air over about 70% risks condensation on cold parts.</div>' });
   }
 
   /* ---------- dialogs and actions ---------- */
@@ -495,6 +578,7 @@
   $('reset-peak').addEventListener('click', resetPeak);
   $('requests-tile').addEventListener('click', () => $('request-heading').scrollIntoView({ behavior: 'smooth', block: 'start' }));
   $('interconnect-tile').addEventListener('click', showInterconnect);
+  $('room-body').addEventListener('click', showRoom);
   $('saved-compare').addEventListener('click', showSavings);
   $('dialog-body').addEventListener('click', e => {  // a model chip in the savings dialog: compare against it, in this browser
     const b = e.target.closest('[data-rate]'); if (!b || !S) return;
